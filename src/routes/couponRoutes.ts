@@ -2,7 +2,7 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { coupon } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
-import { validation } from "../validation";
+import { couponSchema, partialCouponSchema } from "../validation/coupon";
 
 const coupons = new Hono();
 
@@ -12,14 +12,14 @@ coupons.post(
   "/",
   protect,
   isAdmin,
-  zValidator("json", validation.couponSchema),
+  zValidator("json", couponSchema),
   (c) => coupon.createCoupon(c)
 );
 coupons.patch(
   "/:id",
   protect,
   isAdmin,
-  zValidator("json", validation.partialCouponSchema),
+  zValidator("json", partialCouponSchema),
   (c) => coupon.updateCoupon(c)
 );
 coupons.delete("/:id", protect, isAdmin, (c) => coupon.deleteCoupon(c));

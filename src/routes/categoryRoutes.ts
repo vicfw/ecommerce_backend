@@ -2,7 +2,12 @@ import { Hono } from "hono";
 import { category } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
 import { zValidator } from "@hono/zod-validator";
-import { validation } from "../validation";
+import {
+  childCategorySchema,
+  parentCategorySchema,
+  subchildCategorySchema,
+  updateCategorySchema,
+} from "../validation/category";
 
 const categories = new Hono();
 
@@ -26,7 +31,7 @@ categories.post(
   "/parent",
   protect,
   isAdmin,
-  zValidator("json", validation.parentCategorySchema),
+  zValidator("json", parentCategorySchema),
   (c) => category.createParentCategory(c)
 );
 
@@ -35,7 +40,7 @@ categories.post(
   "/child",
   protect,
   isAdmin,
-  zValidator("json", validation.childCategorySchema),
+  zValidator("json", childCategorySchema),
   (c) => category.createChildCategory(c)
 );
 
@@ -44,7 +49,7 @@ categories.post(
   "/subchild",
   protect,
   isAdmin,
-  zValidator("json", validation.subchildCategorySchema),
+  zValidator("json", subchildCategorySchema),
   (c) => category.createSubChildCategory(c)
 );
 
@@ -60,7 +65,7 @@ categories.patch(
   "/:id",
   protect,
   isAdmin,
-  zValidator("json", validation.updateCategorySchema),
+  zValidator("json", updateCategorySchema),
   (c) => category.updateCategory(c)
 );
 

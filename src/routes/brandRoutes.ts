@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { brand } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
 import { zValidator } from "@hono/zod-validator";
-import { validation } from "../validation";
+import { brandSchema, partialBrandSchema } from "../validation/brand";
 
 const brands = new Hono();
 
@@ -18,7 +18,7 @@ brands.post(
   "/",
   protect,
   isAdmin,
-  zValidator("json", validation.brandSchema),
+  zValidator("json", brandSchema),
   (c) => brand.createBrand(c)
 );
 brands.delete("/:id", protect, isAdmin, (c) => brand.deleteBrand(c));
@@ -26,7 +26,7 @@ brands.patch(
   "/:id",
   protect,
   isAdmin,
-  zValidator("json", validation.partialBrandSchema),
+  zValidator("json", partialBrandSchema),
   (c) => brand.updateBrand(c)
 );
 

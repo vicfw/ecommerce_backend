@@ -2,7 +2,10 @@ import { Hono } from "hono";
 import { colorImage } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
 import { zValidator } from "@hono/zod-validator";
-import { validation } from "../validation";
+import {
+  colorImageSchema,
+  partialColorImageSchema,
+} from "../validation/colorImage";
 
 const colorImageRouter = new Hono();
 
@@ -21,14 +24,14 @@ colorImageRouter.post(
   "/",
   protect,
   isAdmin,
-  zValidator("json", validation.colorImageSchema),
+  zValidator("json", colorImageSchema),
   (c) => colorImage.createColorImage(c)
 );
 colorImageRouter.patch(
   "/:id",
   protect,
   isAdmin,
-  zValidator("json", validation.partialColorImageSchema),
+  zValidator("json", partialColorImageSchema),
   (c) => colorImage.updateColorImage(c)
 );
 colorImageRouter.delete("/:id", protect, isAdmin, (c) =>

@@ -2,7 +2,10 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { returnRequest } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
-import { validation } from "../validation";
+import {
+  createReturnRequestSchema,
+  updateReturnRequestSchema,
+} from "../validation/returnRequest";
 
 const returnRequests = new Hono();
 
@@ -12,7 +15,7 @@ returnRequests.get("/", protect, isAdmin, (c) =>
 returnRequests.post(
   "/",
   protect,
-  zValidator("json", validation.createReturnRequestSchema),
+  zValidator("json", createReturnRequestSchema),
   (c) => returnRequest.createReturnRequest(c)
 );
 returnRequests.get("/order/:orderId", protect, (c) =>
@@ -22,7 +25,7 @@ returnRequests.patch(
   "/:id",
   protect,
   isAdmin,
-  zValidator("json", validation.updateReturnRequestSchema),
+  zValidator("json", updateReturnRequestSchema),
   (c) => returnRequest.updateAdminReturnRequest(c)
 );
 

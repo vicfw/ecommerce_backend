@@ -2,7 +2,7 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { product } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
-import { validation } from "../validation";
+import { partialProductSchema, productSchema } from "../validation/product";
 
 const products = new Hono();
 
@@ -10,7 +10,7 @@ products.post(
   "/",
   protect,
   isAdmin,
-  zValidator("json", validation.productSchema),
+  zValidator("json", productSchema),
   (c) => product.createProduct(c)
 );
 products.get("/", (c) => product.getProducts(c));
@@ -27,7 +27,7 @@ products.patch(
   "/:id",
   protect,
   isAdmin,
-  zValidator("json", validation.partialProductSchema),
+  zValidator("json", partialProductSchema),
   (c) => product.updateProduct(c)
 );
 products.delete("/:id", protect, isAdmin, (c) => product.deleteProduct(c));

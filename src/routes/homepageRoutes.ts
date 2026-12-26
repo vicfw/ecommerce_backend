@@ -2,7 +2,7 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { homepage } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
-import { validation } from "../validation";
+import { updateHomepageSchema } from "../validation/homepage";
 
 const homepageRoutes = new Hono();
 
@@ -16,7 +16,7 @@ homepageRoutes.put(
   "/",
   protect,
   isAdmin,
-  zValidator("json", validation.updateHomepageSchema),
+  zValidator("json", updateHomepageSchema),
   (c) => homepage.updateHomepage(c)
 );
 

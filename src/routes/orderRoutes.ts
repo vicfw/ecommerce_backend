@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { order } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
 import { zValidator } from "@hono/zod-validator";
-import { validation } from "../validation";
+import { updateOrderStatusSchema } from "../validation/order";
 
 const orders = new Hono();
 
@@ -17,7 +17,7 @@ orders.patch(
   "/admin/:id/status",
   protect,
   isAdmin,
-  zValidator("json", validation.updateOrderStatusSchema),
+  zValidator("json", updateOrderStatusSchema),
   (c) => order.updateAdminOrderStatus(c)
 );
 

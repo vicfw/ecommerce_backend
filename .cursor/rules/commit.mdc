@@ -1,0 +1,51 @@
+---
+description: /commit - Commit and push session changes in all workspace repos
+alwaysApply: true
+---
+
+# Commit Command
+
+When the user message is **`/commit`**, **"commit"** (as a sole or primary command), or clearly asks to commit and push current work, treat it as explicit permission to **commit and push** (overrides the default “do not push unless asked”).
+
+> Commit all relevant uncommitted changes in this workspace, then push each affected repo.
+
+## Workspace scope
+
+This workspace has **separate git repos**. Process **every** repo that has changes, not only the repo with the focused file:
+
+1. `ecommerce_admin`
+2. `ecommerce_backend`
+3. `ecommerce_frontend`
+4. `ecommerce_e2e`
+
+## Git safety (mandatory)
+
+- NEVER update git config
+- NEVER use destructive git commands (`push --force`, `hard reset`, etc.)
+- NEVER skip hooks (`--no-verify`, etc.) unless the user explicitly requests it in the same message
+- NEVER force-push to `main`/`master`; warn instead
+- Do not commit files that likely contain secrets (`.env`, credentials, etc.); warn if they are staged or would be included
+- Avoid `git commit --amend` unless the user also asked for amend AND HEAD is your commit in this session AND it was not pushed
+
+## Process (per repo with changes)
+
+1. In parallel across repos: `git status`, `git diff` (staged + unstaged), `git log -3 --oneline` for message style
+2. Stage relevant files only; leave secrets and unrelated junk unstaged
+3. If nothing to commit in a repo, skip it (still report)
+4. Commit with a 1–2 sentence message focused on **why**, via HEREDOC:
+
+```bash
+git commit -m "$(cat <<'EOF'
+Message here.
+
+EOF
+)"
+```
+
+5. If pre-commit hook fails, fix and **new** commit (do not amend unless amend rules above apply)
+6. Push: `git push` (use `git push -u origin HEAD` when upstream is missing)
+7. After each repo: `git status` to confirm clean or report remaining changes
+
+## Summary for the user
+
+List each repo: commit hash/message if committed, push result, or “no changes”. Mention any repo skipped due to secrets or empty tree.

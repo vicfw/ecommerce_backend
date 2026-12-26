@@ -8,6 +8,8 @@ import {
 } from "drizzle-orm/pg-core";
 import { productsTable } from "./products";
 
+export const MAX_CATEGORY_LEVEL = 4;
+
 export const categoriesTable = pgTable("categories", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   name: text("name").notNull(),
@@ -26,7 +28,7 @@ export const categoriesTable = pgTable("categories", {
 
   // Hierarchy fields
   parentId: integer("parent_id"),
-  level: integer("level").notNull().default(1), // 1=parent, 2=child, 3=subchild
+  level: integer("level").notNull().default(1), // 1=parent, 2=child, 3=subchild, 4=leaf
 
   // Common fields
   isActive: boolean("is_active").notNull().default(true),
@@ -50,5 +52,5 @@ export const categoriesRelations = relations(
 
     // Products relation
     products: many(productsTable),
-  })
+  }),
 );

@@ -2,7 +2,11 @@ import { Hono } from "hono";
 import { user } from "../controllers";
 import { isAdmin, protect } from "../middlewares";
 import { zValidator } from "@hono/zod-validator";
-import { validation } from "../validation";
+import {
+  changePhoneRequestSchema,
+  changePhoneVerifySchema,
+  updateUserAdminSchema,
+} from "../validation/user";
 
 const users = new Hono();
 
@@ -28,14 +32,14 @@ users.patch("/", protect, (c) => user.updateUser(c));
 users.post(
   "/change-phone/request",
   protect,
-  zValidator("json", validation.changePhoneRequestSchema),
+  zValidator("json", changePhoneRequestSchema),
   (c) => user.requestChangePhone(c)
 );
 
 users.post(
   "/change-phone/verify",
   protect,
-  zValidator("json", validation.changePhoneVerifySchema),
+  zValidator("json", changePhoneVerifySchema),
   (c) => user.verifyChangePhone(c)
 );
 
@@ -50,7 +54,7 @@ users.patch(
   "/:id",
   protect,
   isAdmin,
-  zValidator("json", validation.updateUserAdminSchema),
+  zValidator("json", updateUserAdminSchema),
   (c) => user.updateUserById(c)
 );
 

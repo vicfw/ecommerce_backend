@@ -4,7 +4,6 @@ export * from "./badge";
 export * from "./brand";
 export * from "./cart";
 export * from "./category";
-export * from "./colorImage";
 export * from "./colors";
 export * from "./comment";
 export * from "./coupon";

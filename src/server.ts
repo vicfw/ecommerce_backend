@@ -1,30 +1,29 @@
 import { v2 as cloudinary } from "cloudinary";
 import { Hono } from "hono";
+import { pinoLogger } from "hono-pino";
 import { cors } from "hono/cors";
 import { prettyJSON } from "hono/pretty-json";
-import { pinoLogger } from "hono-pino";
 import { logger } from "./lib/logger";
 import { errorHandler, notFound } from "./middlewares";
 import { limiter } from "./middlewares/rateLimitMiddleware";
 import {
   addressRoutes,
+  adminRoutes,
   badgesRoutes,
   brandRoutes,
-  couponRoutes,
   cartRoutes,
   categoryRoutes,
-  colorImageRoutes,
+  commentRoutes,
+  couponRoutes,
   deliveryCostRoutes,
+  homepageRoutes,
   orderRoutes,
   paymentRoutes,
   productRoutes,
+  returnRequestRoutes,
+  siteSettingsRoutes,
   uploadRoutes,
   userRoutes,
-  commentRoutes,
-  returnRequestRoutes,
-  adminRoutes,
-  homepageRoutes,
-  siteSettingsRoutes,
 } from "./routes";
 import { expireStaleReservations } from "./utils/inventory";
 
@@ -84,7 +83,6 @@ app.route("/coupon", couponRoutes);
 app.route("/cart", cartRoutes);
 app.route("/deliveryCost", deliveryCostRoutes);
 app.route("/payment", paymentRoutes);
-app.route("/colorImage", colorImageRoutes);
 app.route("/comment", commentRoutes);
 app.route("/return-request", returnRequestRoutes);
 app.route("/admin", adminRoutes);

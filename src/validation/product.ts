@@ -11,9 +11,9 @@ export const productSchema = z.object({
   weight: z.number().nonnegative().optional(),
   discount: z.number().nonnegative().optional(),
   categoryId: z.number().int().positive(),
+  categoryIds: z.array(z.number().int().positive()).optional(),
   brandId: z.number().int().positive().nullish(),
-  colorImageIds: z.array(z.number().int().positive()).optional(),
-  defaultColorImage: z.string().optional(),
+  isActive: z.boolean().optional(),
 });
 
 export const partialProductSchema = productSchema.partial();

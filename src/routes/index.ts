@@ -10,7 +10,6 @@ export { default as orderRoutes } from "./orderRoutes";
 export { default as deliveryCostRoutes } from "./deliveryCostRoutes";
 export { default as paymentRoutes } from "./paymentRoutes";
 export { default as brandRoutes } from "./brandRoutes";
-export { default as colorImageRoutes } from "./colorImageRoutes";
 export { default as commentRoutes } from "./commentRoutes";
 export { default as returnRequestRoutes } from "./returnRequestRoutes";
 export { default as adminRoutes } from "./adminRoutes";

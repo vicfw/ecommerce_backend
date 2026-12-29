@@ -748,13 +748,7 @@ export const updateProduct = async (c: Context) => {
     defaultColorImage,
   } = body;
 
-  let previous: {
-    slug: string | null;
-    categoryId: number;
-    brandId: number | null;
-  } | null = null;
-
-  const product = await db.transaction(async (tx) => {
+  const { product, previous } = await db.transaction(async (tx) => {
     const [locked] = await tx
       .select()
       .from(productsTable)
@@ -765,7 +759,7 @@ export const updateProduct = async (c: Context) => {
       throw new HTTPException(404, { message: "Product not found." });
     }
 
-    previous = {
+    const previous = {
       slug: locked.slug,
       categoryId: locked.categoryId,
       brandId: locked.brandId,
@@ -847,7 +841,7 @@ export const updateProduct = async (c: Context) => {
       }
     }
 
-    return updated;
+    return { product: updated, previous };
   });
 
   const [result] = await getProductWithRelations(
@@ -859,9 +853,9 @@ export const updateProduct = async (c: Context) => {
   }
   await upsertProductById(product.id);
   await purgeProductWrite({
-    slugs: [previous?.slug, product.slug],
-    categoryIds: [previous?.categoryId, product.categoryId],
-    brandIds: [previous?.brandId, product.brandId],
+    slugs: [previous.slug, product.slug],
+    categoryIds: [previous.categoryId, product.categoryId],
+    brandIds: [previous.brandId, product.brandId],
   });
 
   return c.json({

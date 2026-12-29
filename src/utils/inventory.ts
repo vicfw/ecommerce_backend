@@ -26,7 +26,9 @@ export const purgeCatalogForProductIds = async (
     .where(inArray(productsTable.id, ids));
 
   await purgeAfterProductWrite({
-    slugs: rows.map((row) => row.slug).filter(Boolean),
+    slugs: rows
+      .map((row) => row.slug)
+      .filter((slug): slug is string => Boolean(slug)),
   });
 };
 

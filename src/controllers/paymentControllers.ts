@@ -353,7 +353,10 @@ export const verifyPayment = async (c: Context) => {
       },
     });
 
-    const verificationData = await response.json().catch(() => null);
+    const verificationData = (await response.json().catch(() => null)) as {
+      result?: unknown;
+      orderId?: unknown;
+    } | null;
 
     if (!response.ok || !verificationData || typeof verificationData !== "object") {
       log.error(

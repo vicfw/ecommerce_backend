@@ -17,7 +17,7 @@ import { availableStockSql } from "../utils/inventory";
 import { LOW_STOCK_THRESHOLD } from "../utils/lowStockAlert";
 
 export const adminRequestOtp = async (c: Context) => {
-  const { phoneNumber } = c.req.valid("json");
+  const { phoneNumber } = await c.req.json<{ phoneNumber: string }>();
 
   const user = await db.query.usersTable.findFirst({
     where: eq(usersTable.phoneNumber, phoneNumber),
@@ -39,7 +39,10 @@ export const adminRequestOtp = async (c: Context) => {
 };
 
 export const adminLogin = async (c: Context) => {
-  const { code, phoneNumber } = c.req.valid("json");
+  const { code, phoneNumber } = await c.req.json<{
+    code: string;
+    phoneNumber: string;
+  }>();
   const user = await verifyUserOtp(phoneNumber, code);
 
   if (!user.isAdmin) {

@@ -121,10 +121,10 @@ const decrementCouponUsedCount = (
 
 export const maybeReleaseCouponUse = (
   trx: DbOrTrx,
-  order: { status: string; couponCode?: string | null },
+  order: { status: string | null; couponCode?: string | null },
   toStatus: string
 ) => {
-  if (!shouldReleaseCouponUse(order.status, toStatus)) {
+  if (!order.status || !shouldReleaseCouponUse(order.status, toStatus)) {
     return Promise.resolve();
   }
   return decrementCouponUsedCount(trx, order.couponCode);

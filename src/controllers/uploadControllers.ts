@@ -4,7 +4,7 @@ import { nanoid } from 'nanoid';
 
 export const uploadImage = async (c: Context) => {
     const body = await c.req.formData();
-    const images = body.getAll("images") as Blob[]
+    const images = body.getAll("images").filter((v) => typeof v !== "string") as unknown as Blob[];
     const buffers = [];
 
     for (const image of images) {

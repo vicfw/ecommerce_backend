@@ -1,6 +1,6 @@
 import { Context } from "hono";
 import { db } from "../db";
-import { categoriesTable } from "../db/schema/categories";
+import { categoriesTable, MAX_CATEGORY_LEVEL } from "../db/schema/categories";
 import { eq, and, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { getLogger } from "hono-pino";
@@ -110,37 +110,40 @@ export const createParentCategory = async (c: Context) => {
   });
 };
 
-// Create child category (level 2)
-export const createChildCategory = async (c: Context) => {
+// Shared helper for nested categories (levels 2, 3, 4)
+const createNestedCategory = async (
+  c: Context,
+  expectedParentLevel: number,
+  newLevel: number,
+  label: string,
+) => {
   const body = await c.req.json();
 
-  // Validate that parent exists and is a parent category
-  const parentCategory = await db
+  const [parentCategory] = await db
     .select()
     .from(categoriesTable)
     .where(
       and(
         eq(categoriesTable.id, body.parentId),
-        eq(categoriesTable.level, 1),
-        eq(categoriesTable.isParent, true)
-      )
+        eq(categoriesTable.level, expectedParentLevel),
+      ),
     )
     .limit(1);
 
-  if (parentCategory.length === 0) {
+  if (!parentCategory) {
     throw new HTTPException(400, {
-      message: "Parent category not found or invalid parent category.",
+      message: `Parent category not found or is not a level ${expectedParentLevel} category.`,
     });
   }
 
-  const newCategory = await db
+  const [newCategory] = await db
     .insert(categoriesTable)
     .values({
       name: body.name,
       slug: body.slug,
       description: body.description,
       isParent: false,
-      level: 2,
+      level: newLevel,
       parentId: body.parentId,
       image: body.image,
       color: body.color,
@@ -150,63 +153,26 @@ export const createChildCategory = async (c: Context) => {
     })
     .returning();
 
-  await purgeAfterCategoryWrite({ slugs: [newCategory[0].slug] });
+  await purgeAfterCategoryWrite({ slugs: [newCategory.slug] });
 
   return c.json({
     success: true,
-    data: newCategory[0],
-    message: "Child category created successfully",
+    data: newCategory,
+    message: `${label} category created successfully`,
   });
 };
+
+// Create child category (level 2)
+export const createChildCategory = (c: Context) =>
+  createNestedCategory(c, 1, 2, "Child");
 
 // Create subchild category (level 3)
-export const createSubChildCategory = async (c: Context) => {
-  const body = await c.req.json();
+export const createSubChildCategory = (c: Context) =>
+  createNestedCategory(c, 2, 3, "Subchild");
 
-  // Validate that parent exists and is a child category
-  const parentCategory = await db
-    .select()
-    .from(categoriesTable)
-    .where(
-      and(
-        eq(categoriesTable.id, body.parentId),
-        eq(categoriesTable.level, 2),
-        eq(categoriesTable.isParent, false)
-      )
-    )
-    .limit(1);
-
-  if (parentCategory.length === 0) {
-    throw new HTTPException(400, {
-      message: "Parent category not found or invalid parent category.",
-    });
-  }
-
-  const newCategory = await db
-    .insert(categoriesTable)
-    .values({
-      name: body.name,
-      slug: body.slug,
-      description: body.description,
-      isParent: false,
-      level: 3,
-      parentId: body.parentId,
-      image: body.image,
-      color: body.color,
-      icon: body.icon,
-      isActive: body.isActive ?? true,
-      sortOrder: body.sortOrder ?? 0,
-    })
-    .returning();
-
-  await purgeAfterCategoryWrite({ slugs: [newCategory[0].slug] });
-
-  return c.json({
-    success: true,
-    data: newCategory[0],
-    message: "Subchild category created successfully",
-  });
-};
+// Create leaf category (level 4)
+export const createLeafCategory = (c: Context) =>
+  createNestedCategory(c, 3, 4, "Leaf");
 
 // Legacy function for backward compatibility
 export const createCategory = async (c: Context) => {
@@ -301,14 +267,78 @@ export const updateCategory = async (c: Context) => {
   if (body.sortOrder !== undefined) updateData.sortOrder = body.sortOrder;
 
   if (existing.level === 1) {
-    if (body.parentImage !== undefined) updateData.parentImage = body.parentImage;
+    if (body.parentImage !== undefined)
+      updateData.parentImage = body.parentImage;
     if (body.parentBanner !== undefined)
       updateData.parentBanner = body.parentBanner;
   } else {
     if (body.image !== undefined) updateData.image = body.image;
     if (body.color !== undefined) updateData.color = body.color;
     if (body.icon !== undefined) updateData.icon = body.icon;
-    if (body.parentId !== undefined) updateData.parentId = body.parentId;
+
+    if (body.parentId !== undefined && body.parentId !== existing.parentId) {
+      if (body.parentId === existing.id) {
+        throw new HTTPException(400, {
+          message: "A category cannot be its own parent.",
+        });
+      }
+
+      const [newParent] = await db
+        .select()
+        .from(categoriesTable)
+        .where(eq(categoriesTable.id, body.parentId))
+        .limit(1);
+
+      if (!newParent) {
+        throw new HTTPException(400, {
+          message: "New parent category not found.",
+        });
+      }
+
+      // Collect all descendants to detect cycles and compute subtree height
+      const descendants: { id: number; level: number }[] = [];
+      let frontier = [existing.id];
+      while (frontier.length > 0) {
+        const children = await db
+          .select({ id: categoriesTable.id, level: categoriesTable.level })
+          .from(categoriesTable)
+          .where(inArray(categoriesTable.parentId, frontier));
+        if (children.length === 0) break;
+        descendants.push(...children);
+        frontier = children.map((ch) => ch.id);
+      }
+
+      if (descendants.some((d) => d.id === body.parentId)) {
+        throw new HTTPException(400, {
+          message: "Cannot move a category under one of its own descendants.",
+        });
+      }
+
+      const newLevel = newParent.level + 1;
+      const maxDescendantDepth = descendants.reduce(
+        (max, d) => Math.max(max, d.level - existing.level),
+        0,
+      );
+
+      if (newLevel + maxDescendantDepth > MAX_CATEGORY_LEVEL) {
+        throw new HTTPException(400, {
+          message: `Move exceeds maximum category depth of ${MAX_CATEGORY_LEVEL}.`,
+        });
+      }
+
+      updateData.parentId = body.parentId;
+      updateData.level = newLevel;
+
+      const levelDelta = newLevel - existing.level;
+      if (levelDelta !== 0 && descendants.length > 0) {
+        for (const d of descendants) {
+          await db
+            .update(categoriesTable)
+            .set({ level: d.level + levelDelta, updatedAt: new Date() })
+            .where(eq(categoriesTable.id, d.id));
+        }
+      }
+    }
   }
 
   const [category] = await db
@@ -334,9 +364,9 @@ export const getCategoriesByLevel = async (c: Context) => {
   const { level } = c.req.param();
   const levelNum = parseInt(level);
 
-  if (![1, 2, 3].includes(levelNum)) {
+  if (Number.isNaN(levelNum) || levelNum < 1 || levelNum > MAX_CATEGORY_LEVEL) {
     throw new HTTPException(400, {
-      message: "Invalid level. Must be 1, 2, or 3.",
+      message: `Invalid level. Must be between 1 and ${MAX_CATEGORY_LEVEL}.`,
     });
   }
 
@@ -354,13 +384,13 @@ export const getCategoriesByLevel = async (c: Context) => {
         data: categories,
         message: `Level ${levelNum} categories retrieved successfully`,
       };
-    }
+    },
   );
 
   return c.json(payload);
 };
 
-// Get category full path (category → parent → grandparent) with children
+// Get category full path (category → parent → grandparent → root) with children
 export const getCategoryFullPath = async (c: Context) => {
   try {
     const { id } = c.req.param();
@@ -435,7 +465,10 @@ export const getCategoryFullPath = async (c: Context) => {
       throw error;
     }
 
-    getLogger(c).error({ err: error, categoryId: +c.req.param("id") }, "category_full_path_failed");
+    getLogger(c).error(
+      { err: error, categoryId: +c.req.param("id") },
+      "category_full_path_failed",
+    );
     throw new HTTPException(500, {
       message: "Internal server error while retrieving category.",
     });

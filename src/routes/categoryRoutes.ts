@@ -4,6 +4,7 @@ import { isAdmin, protect } from "../middlewares";
 import { zValidator } from "@hono/zod-validator";
 import {
   childCategorySchema,
+  leafCategorySchema,
   parentCategorySchema,
   subchildCategorySchema,
   updateCategorySchema,
@@ -32,7 +33,7 @@ categories.post(
   protect,
   isAdmin,
   zValidator("json", parentCategorySchema),
-  (c) => category.createParentCategory(c)
+  (c) => category.createParentCategory(c),
 );
 
 // Create child category (level 2)
@@ -41,7 +42,7 @@ categories.post(
   protect,
   isAdmin,
   zValidator("json", childCategorySchema),
-  (c) => category.createChildCategory(c)
+  (c) => category.createChildCategory(c),
 );
 
 // Create subchild category (level 3)
@@ -50,23 +51,30 @@ categories.post(
   protect,
   isAdmin,
   zValidator("json", subchildCategorySchema),
-  (c) => category.createSubChildCategory(c)
+  (c) => category.createSubChildCategory(c),
+);
+
+// Create leaf category (level 4)
+categories.post(
+  "/leaf",
+  protect,
+  isAdmin,
+  zValidator("json", leafCategorySchema),
+  (c) => category.createLeafCategory(c),
 );
 
 categories.delete("/all", protect, isAdmin, (c) =>
-  category.deleteAllCategories(c)
+  category.deleteAllCategories(c),
 );
 
-categories.delete("/:id", protect, isAdmin, (c) =>
-  category.deleteCategory(c)
-);
+categories.delete("/:id", protect, isAdmin, (c) => category.deleteCategory(c));
 
 categories.patch(
   "/:id",
   protect,
   isAdmin,
   zValidator("json", updateCategorySchema),
-  (c) => category.updateCategory(c)
+  (c) => category.updateCategory(c),
 );
 
 export default categories;

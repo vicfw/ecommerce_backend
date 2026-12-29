@@ -90,7 +90,8 @@ const fetchComments = async (options: CommentQueryOptions, url: Record<string, s
       };
 
   const comments = await db
-    .select(selectFields)
+    // union of select shapes; drizzle SelectedFields rejects optional keys
+    .select(selectFields as never)
     .from(commentsTable)
     .leftJoin(usersTable, eq(commentsTable.userId, usersTable.id))
     .leftJoin(productsTable, eq(commentsTable.productId, productsTable.id))

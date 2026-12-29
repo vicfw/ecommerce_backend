@@ -21,7 +21,7 @@ const waitForTask = async (
   client: NonNullable<ReturnType<typeof getMeiliClient>>,
   task: { taskUid: number }
 ) => {
-  await client.tasks.waitForTask(task);
+  await client.tasks.waitForTask(task.taskUid);
 };
 
 export type ProductSearchParams = {

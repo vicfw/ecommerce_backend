@@ -1,4 +1,19 @@
-import { and, asc, desc, eq, exists, getTableColumns, gte, ilike, inArray, lte, max, min, sql, SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  getTableColumns,
+  gte,
+  inArray,
+  lte,
+  max,
+  min,
+  or,
+  sql,
+  SQL,
+} from "drizzle-orm";
 import { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { getLogger } from "hono-pino";
@@ -7,9 +22,15 @@ import { badgesTable } from "../db/schema/badges";
 import { badgesToProducts } from "../db/schema/badgesToProducts";
 import { brandsTable } from "../db/schema/brands";
 import { categoriesTable } from "../db/schema/categories";
-import { productVariantsTable } from "../db/schema/productVariants";
-import { commentsTable } from "../db/schema/comments";
 import { productsTable } from "../db/schema/products";
+import { productsToCategoriesTable } from "../db/schema/productsToCategories";
+import { productVariantsTable } from "../db/schema/productVariants";
+import {
+  deleteProductDocument,
+  MEILI_MAX_HITS,
+  searchProductIds,
+  upsertProductById,
+} from "../search";
 import { builderFunc } from "../utils";
 import {
   cacheGet,
@@ -21,15 +42,9 @@ import {
   productListKey,
   productSlugKey,
 } from "../utils/catalogCache";
-import {
-  deleteProductDocument,
-  MEILI_MAX_HITS,
-  searchProductIds,
-  upsertProductById,
-} from "../search";
-import { purgeProductWrite } from "../utils/resolveProductPurgeTargets";
 import { availableStockSql } from "../utils/inventory";
 import { scheduleLowStockAlertSync } from "../utils/lowStockAlert";
+import { purgeProductWrite } from "../utils/resolveProductPurgeTargets";
 
 const slugify = (value: string) =>
   value
@@ -42,85 +57,117 @@ const slugify = (value: string) =>
 const escapeIlikePattern = (value: string) =>
   value.replace(/[\\%_]/g, (char) => `\\${char}`);
 
+const computeSellingPrice = (price: number, discount?: number | null) =>
+  Math.max(0, Math.round(price * (1 - (discount ?? 0) / 100)));
+
+const buildCategoryMembershipCondition = (categoryIds: number[]) =>
+  or(
+    inArray(productsTable.categoryId, categoryIds),
+    exists(
+      db
+        .select({ productId: productsToCategoriesTable.productId })
+        .from(productsToCategoriesTable)
+        .where(
+          and(
+            eq(productsToCategoriesTable.productId, productsTable.id),
+            inArray(productsToCategoriesTable.categoryId, categoryIds),
+          ),
+        ),
+    ),
+  )!;
+
 const getProductWithRelations = (whereClause: SQL<unknown>) => {
   return db
     .select({
       ...getTableColumns(productsTable),
       availableQuantity: availableStockSql.as("availableQuantity"),
+      // sql`…${table.col}` drops the table qualifier; qualify by hand in joins/subqueries.
       averageRating: sql<number>`
         COALESCE(
           (
-            SELECT ROUND(AVG(${commentsTable.rating})::numeric, 1)
-            FROM ${commentsTable}
-            WHERE ${commentsTable.productId} = ${productsTable.id}
-              AND ${commentsTable.isApproved} = true
+            SELECT ROUND(AVG("comments"."rating")::numeric, 1)
+            FROM "comments"
+            WHERE "comments"."productId" = "products"."id"
+              AND "comments"."isApproved" = true
           ),
           0
         )
       `.as("averageRating"),
-      badges: sql<string>`
-        COALESCE(
-          JSON_AGG(
-            CASE WHEN ${badgesTable.id} IS NOT NULL 
-            THEN JSON_BUILD_OBJECT(
-              'id', ${badgesTable.id},
-              'title', ${badgesTable.title},
-              'icon', ${badgesTable.icon}  
-            )
-            ELSE NULL END
-          ) FILTER (WHERE ${badgesTable.id} IS NOT NULL),
-          '[]'
-        )
-      `.as("badges"),
-      defaultColorImage: sql<string>`
+      badges: sql<unknown[]>`
         COALESCE(
           (
-            SELECT ${productVariantsTable.images}[1]
-            FROM ${productVariantsTable}
-            WHERE ${productVariantsTable.productId} = ${productsTable.id}
-              AND ${productVariantsTable.isDefault} = true
-            LIMIT 1
-          ),
-          ${productsTable.images}[1],
-          ''
-        )
-      `.as("defaultColorImage"),
-      colorImages: sql<string>`
-        COALESCE(
-          JSON_AGG(
-            CASE WHEN ${productVariantsTable.id} IS NOT NULL
-            THEN JSON_BUILD_OBJECT(
-              'id', ${productVariantsTable.id},
-              'images', ${productVariantsTable.images},
-              'colorImage', ${productVariantsTable.images}[1],
-              'name', ${productVariantsTable.title}
+            SELECT JSON_AGG(
+              JSON_BUILD_OBJECT(
+                'id', "badges"."id",
+                'title', "badges"."title",
+                'icon', "badges"."icon"
+              )
             )
-            ELSE NULL END
-          ) FILTER (WHERE ${productVariantsTable.id} IS NOT NULL),
-          '[]'
+            FROM "badges_to_products"
+            INNER JOIN "badges"
+              ON "badges"."id" = "badges_to_products"."badge_id"
+            WHERE "badges_to_products"."product_id" = "products"."id"
+          ),
+          '[]'::json
         )
-      `.as("colorImages"),
+      `.as("badges"),
+      variants: sql<unknown[]>`
+        COALESCE(
+          (
+            SELECT JSON_AGG(
+              JSON_BUILD_OBJECT(
+                'id', "product_variants"."id",
+                'title', "product_variants"."title",
+                'sku', "product_variants"."sku",
+                'barcode', "product_variants"."barcode",
+                'options', "product_variants"."options",
+                'price', "product_variants"."price",
+                'sellingPrice', "product_variants"."selling_price",
+                'discountPercent', "product_variants"."discount_percent",
+                'stock', "product_variants"."stock",
+                'reservedQuantity', "product_variants"."reserved_quantity",
+                'isUnlimitedStock', "product_variants"."is_unlimited_stock",
+                'weight', "product_variants"."weight",
+                'images', "product_variants"."images",
+                'isDefault', "product_variants"."is_default",
+                'isActive', "product_variants"."is_active"
+              )
+              ORDER BY "product_variants"."is_default" DESC, "product_variants"."id" ASC
+            )
+            FROM "product_variants"
+            WHERE "product_variants"."product_id" = "products"."id"
+          ),
+          '[]'::json
+        )
+      `.as("variants"),
+      categories: sql<unknown[]>`
+        COALESCE(
+          (
+            SELECT JSON_AGG(
+              JSON_BUILD_OBJECT(
+                'id', "categories"."id",
+                'name', "categories"."name",
+                'slug', "categories"."slug",
+                'level', "categories"."level",
+                'isPrimary', "products_to_categories"."is_primary"
+              )
+              ORDER BY "products_to_categories"."is_primary" DESC, "categories"."level" DESC
+            )
+            FROM "products_to_categories"
+            INNER JOIN "categories"
+              ON "categories"."id" = "products_to_categories"."category_id"
+            WHERE "products_to_categories"."product_id" = "products"."id"
+          ),
+          '[]'::json
+        )
+      `.as("categories"),
     })
     .from(productsTable)
-    .leftJoin(
-      badgesToProducts,
-      eq(productsTable.id, badgesToProducts.productId)
-    )
-    .leftJoin(badgesTable, eq(badgesToProducts.badgeId, badgesTable.id))
-    .leftJoin(
-      productVariantsTable,
-      and(
-        eq(productVariantsTable.productId, productsTable.id),
-        eq(productVariantsTable.isDefault, false),
-        eq(productVariantsTable.isActive, true),
-      ),
-    )
-    .where(whereClause)
-    .groupBy(productsTable.id);
+    .where(whereClause);
 };
 
 const getCategoryIdsIncludingDescendants = async (
-  categoryId: number
+  categoryId: number,
 ): Promise<number[]> => {
   const allCategories = await db
     .select({
@@ -196,13 +243,18 @@ const resolveBrandId = async (query: Record<string, string>) => {
 };
 
 const buildProductFilterConditions = async (
-  query: Record<string, string>
+  query: Record<string, string>,
+  { onlyActive = false }: { onlyActive?: boolean } = {},
 ): Promise<SQL[]> => {
   const conditions: SQL[] = [];
 
+  if (onlyActive) {
+    conditions.push(eq(productsTable.isActive, true));
+  }
+
   const categoryIds = await resolveCategoryIds(query);
   if (categoryIds) {
-    conditions.push(inArray(productsTable.categoryId, categoryIds));
+    conditions.push(buildCategoryMembershipCondition(categoryIds));
   }
 
   const brandId = await resolveBrandId(query);
@@ -218,23 +270,6 @@ const buildProductFilterConditions = async (
     conditions.push(lte(productsTable.price, +query.maxPrice));
   }
 
-  if (query.color) {
-    conditions.push(
-      exists(
-        db
-          .select({ id: productVariantsTable.id })
-          .from(productVariantsTable)
-          .where(
-            and(
-              eq(productVariantsTable.productId, productsTable.id),
-              eq(productVariantsTable.isActive, true),
-              ilike(productVariantsTable.title, query.color),
-            ),
-          ),
-      ),
-    );
-  }
-
   const badgeId = query.badgeId || query.badge;
   if (badgeId && !Number.isNaN(+badgeId)) {
     conditions.push(
@@ -245,10 +280,10 @@ const buildProductFilterConditions = async (
           .where(
             and(
               eq(badgesToProducts.productId, productsTable.id),
-              eq(badgesToProducts.badgeId, +badgeId)
-            )
-          )
-      )
+              eq(badgesToProducts.badgeId, +badgeId),
+            ),
+          ),
+      ),
     );
   }
 
@@ -259,7 +294,7 @@ const buildProductFilterConditions = async (
       sql`(
         ${productsTable.prName} ILIKE ${pattern} ESCAPE '\\'
         OR ${productsTable.enName} ILIKE ${pattern} ESCAPE '\\'
-      )`
+      )`,
     );
   }
 
@@ -279,12 +314,14 @@ const getSortOrder = (sort?: string) => {
   }
 };
 
-const hydrateProductsByIds = async (ids: number[]) => {
+const hydrateProductsByIds = async (ids: number[], onlyActive = false) => {
   if (ids.length === 0) return [];
 
-  const products = await getProductWithRelations(
-    inArray(productsTable.id, ids)
-  );
+  const whereClause = onlyActive
+    ? and(inArray(productsTable.id, ids), eq(productsTable.isActive, true))!
+    : inArray(productsTable.id, ids);
+
+  const products = await getProductWithRelations(whereClause);
   const byId = new Map(products.map((product) => [product.id, product]));
 
   return ids
@@ -315,7 +352,7 @@ export const getProducts = async (c: Context) => {
 
   const load = async () => {
     if (requestedIds) {
-      const ordered = await hydrateProductsByIds(requestedIds);
+      const ordered = await hydrateProductsByIds(requestedIds, !isAdmin);
 
       return builderFunc.paginatedResponseBuilder(
         ordered,
@@ -323,7 +360,7 @@ export const getProducts = async (c: Context) => {
         ordered.length,
         1,
         false,
-        true
+        true,
       );
     }
 
@@ -351,12 +388,11 @@ export const getProducts = async (c: Context) => {
           query.maxPrice && !Number.isNaN(+query.maxPrice)
             ? +query.maxPrice
             : undefined,
-        badgeId:
-          badgeRaw && !Number.isNaN(+badgeRaw) ? +badgeRaw : undefined,
+        badgeId: badgeRaw && !Number.isNaN(+badgeRaw) ? +badgeRaw : undefined,
       });
 
       if (meili) {
-        const products = await hydrateProductsByIds(meili.ids);
+        const products = await hydrateProductsByIds(meili.ids, !isAdmin);
         const hasMore = pagination.page * limit < meili.total;
 
         return builderFunc.paginatedResponseBuilder(
@@ -365,14 +401,15 @@ export const getProducts = async (c: Context) => {
           meili.total,
           pagination.page,
           hasMore,
-          true
+          true,
         );
       }
     }
 
-    const conditions = await buildProductFilterConditions(query);
-    const whereClause =
-      conditions.length > 0 ? and(...conditions)! : sql`1=1`;
+    const conditions = await buildProductFilterConditions(query, {
+      onlyActive: !isAdmin,
+    });
+    const whereClause = conditions.length > 0 ? and(...conditions)! : sql`1=1`;
 
     const products = await getProductWithRelations(whereClause)
       .limit(pagination.limit)
@@ -392,7 +429,7 @@ export const getProducts = async (c: Context) => {
       allProductsCount,
       pagination.page,
       hasMore,
-      true
+      true,
     );
   };
 
@@ -419,7 +456,7 @@ const emptySuggestions = () => ({
 });
 
 const suggestionsFromProducts = async (
-  products: Awaited<ReturnType<typeof hydrateProductsByIds>>
+  products: Awaited<ReturnType<typeof hydrateProductsByIds>>,
 ) => {
   const brandIds: number[] = [];
   const categoryIds: number[] = [];
@@ -427,10 +464,7 @@ const suggestionsFromProducts = async (
   const seenCategories = new Set<number>();
 
   for (const product of products) {
-    if (
-      product.brandId != null &&
-      !seenBrands.has(product.brandId)
-    ) {
+    if (product.brandId != null && !seenBrands.has(product.brandId)) {
       seenBrands.add(product.brandId);
       brandIds.push(product.brandId);
     }
@@ -498,14 +532,17 @@ export const getProductSuggestions = async (c: Context) => {
   let products: Awaited<ReturnType<typeof hydrateProductsByIds>>;
 
   if (meili) {
-    products = await hydrateProductsByIds(meili.ids);
+    products = await hydrateProductsByIds(meili.ids, true);
   } else {
     const pattern = `%${escapeIlikePattern(searchTerm)}%`;
     products = await getProductWithRelations(
-      sql`(
-        ${productsTable.prName} ILIKE ${pattern} ESCAPE '\\'
-        OR ${productsTable.enName} ILIKE ${pattern} ESCAPE '\\'
-      )`
+      and(
+        eq(productsTable.isActive, true),
+        sql`(
+          ${productsTable.prName} ILIKE ${pattern} ESCAPE '\\'
+          OR ${productsTable.enName} ILIKE ${pattern} ESCAPE '\\'
+        )`,
+      )!,
     )
       .limit(SUGGEST_LIMIT)
       .orderBy(asc(productsTable.id));
@@ -526,8 +563,11 @@ export const getProductFilters = async (c: Context) => {
   const load = async () => {
     const categoryIds = await resolveCategoryIds(query);
     const scopeCondition = categoryIds
-      ? inArray(productsTable.categoryId, categoryIds)
-      : sql`1=1`;
+      ? and(
+          eq(productsTable.isActive, true),
+          buildCategoryMembershipCondition(categoryIds),
+        )!
+      : eq(productsTable.isActive, true);
 
     const [priceRange] = await db
       .select({
@@ -557,30 +597,12 @@ export const getProductFilters = async (c: Context) => {
       })
       .from(badgesTable)
       .innerJoin(badgesToProducts, eq(badgesToProducts.badgeId, badgesTable.id))
-      .innerJoin(productsTable, eq(productsTable.id, badgesToProducts.productId))
-      .where(scopeCondition)
-      .orderBy(asc(badgesTable.title));
-
-    const colors = await db
-      .selectDistinct({
-        name: productVariantsTable.title,
-        colorImage: sql<string>`${productVariantsTable.images}[1]`.as(
-          "colorImage",
-        ),
-      })
-      .from(productVariantsTable)
       .innerJoin(
         productsTable,
-        eq(productsTable.id, productVariantsTable.productId),
+        eq(productsTable.id, badgesToProducts.productId),
       )
-      .where(
-        and(
-          scopeCondition,
-          eq(productVariantsTable.isActive, true),
-          eq(productVariantsTable.isDefault, false),
-        ),
-      )
-      .orderBy(asc(productVariantsTable.title));
+      .where(scopeCondition)
+      .orderBy(asc(badgesTable.title));
 
     const categories = categoryIds
       ? await db
@@ -611,7 +633,6 @@ export const getProductFilters = async (c: Context) => {
       data: {
         brands,
         badges,
-        colors,
         categories,
         priceRange: {
           minPrice: priceRange?.minPrice ?? 0,
@@ -640,10 +661,7 @@ export const getProduct = async (c: Context) => {
   if (isAdmin) {
     const [product] = await getProductWithRelations(whereClause);
     if (!product) {
-      return c.json(
-        { success: false, message: "Product not found." },
-        404
-      );
+      return c.json({ success: false, message: "Product not found." }, 404);
     }
     return c.json({
       success: true,
@@ -662,7 +680,9 @@ export const getProduct = async (c: Context) => {
     });
   }
 
-  const [product] = await getProductWithRelations(whereClause);
+  const [product] = await getProductWithRelations(
+    and(whereClause, eq(productsTable.isActive, true))!,
+  );
   if (!product) {
     return c.json({ success: false, message: "Product not found." }, 404);
   }
@@ -687,7 +707,9 @@ export const createProduct = async (c: Context) => {
     weight,
     discount,
     categoryId,
+    categoryIds,
     brandId,
+    isActive,
   } = await c.req.json();
 
   const product = await db.transaction(async (tx) => {
@@ -705,32 +727,40 @@ export const createProduct = async (c: Context) => {
         discount: discount ?? 0,
         categoryId,
         brandId,
+        isActive: isActive ?? true,
       })
       .returning();
 
-    const discountPercent = discount ?? 0;
     await tx.insert(productVariantsTable).values({
       productId: created.id,
       title: "Default",
       price,
-      sellingPrice: Math.max(
-        0,
-        Math.round(price * (1 - discountPercent / 100)),
-      ),
-      discountPercent,
+      sellingPrice: computeSellingPrice(price, discount),
+      discountPercent: discount ?? 0,
       stock: quantity,
       weight: weight ?? 0,
-      images: images ?? [],
+      images,
       isDefault: true,
-      isActive: true,
+      isActive: isActive ?? true,
     });
+
+    const uniqueCatIds = Array.from(
+      new Set<number>([categoryId, ...(categoryIds ?? [])]),
+    );
+    await tx.insert(productsToCategoriesTable).values(
+      uniqueCatIds.map((catId) => ({
+        productId: created.id,
+        categoryId: catId,
+        isPrimary: catId === categoryId,
+      })),
+    );
 
     if (badges?.length > 0) {
       await tx.insert(badgesToProducts).values(
         badges.map((badgeId: number) => ({
           badgeId,
           productId: created.id,
-        }))
+        })),
       );
     }
 
@@ -738,11 +768,13 @@ export const createProduct = async (c: Context) => {
   });
 
   const [result] = await getProductWithRelations(
-    eq(productsTable.id, product.id)
+    eq(productsTable.id, product.id),
   );
 
   scheduleLowStockAlertSync([product.id]);
-  await upsertProductById(product.id);
+  if (product.isActive) {
+    await upsertProductById(product.id);
+  }
   await purgeProductWrite({
     slugs: [product.slug],
     categoryIds: [product.categoryId],
@@ -771,7 +803,9 @@ export const updateProduct = async (c: Context) => {
     weight,
     discount,
     categoryId,
+    categoryIds,
     brandId,
+    isActive,
   } = body;
 
   const { product, previous } = await db.transaction(async (tx) => {
@@ -814,9 +848,8 @@ export const updateProduct = async (c: Context) => {
     if (discount !== undefined) updateData.discount = discount;
     if (categoryId !== undefined) updateData.categoryId = categoryId;
     if (brandId !== undefined) updateData.brandId = brandId;
-    if (images !== undefined) {
-      updateData.images = images;
-    }
+    if (images !== undefined) updateData.images = images;
+    if (isActive !== undefined) updateData.isActive = isActive;
 
     const [updated] = await tx
       .update(productsTable)
@@ -838,48 +871,58 @@ export const updateProduct = async (c: Context) => {
           badges.map((badgeId: number) => ({
             badgeId,
             productId: +id,
-          }))
+          })),
         );
       }
     }
 
-    const variantPatch: Partial<typeof productVariantsTable.$inferInsert> = {
-      updatedAt: new Date(),
-    };
-    let touchDefaultVariant = false;
-    if (price !== undefined) {
-      variantPatch.price = price;
-      touchDefaultVariant = true;
-    }
-    if (discount !== undefined) {
-      variantPatch.discountPercent = discount;
-      touchDefaultVariant = true;
-    }
-    if (price !== undefined || discount !== undefined) {
-      const nextPrice = price ?? locked.price;
-      const nextDiscount = discount ?? locked.discount ?? 0;
-      variantPatch.sellingPrice = Math.max(
-        0,
-        Math.round(nextPrice * (1 - nextDiscount / 100)),
+    if (categoryId !== undefined || categoryIds !== undefined) {
+      const primaryCatId = categoryId ?? updated.categoryId;
+      const extraCatIds: number[] =
+        categoryIds !== undefined
+          ? categoryIds
+          : (
+              await tx
+                .select({ categoryId: productsToCategoriesTable.categoryId })
+                .from(productsToCategoriesTable)
+                .where(eq(productsToCategoriesTable.productId, +id))
+            ).map((row) => row.categoryId);
+
+      const uniqueCatIds = Array.from(
+        new Set<number>([primaryCatId, ...extraCatIds]),
+      );
+      await tx
+        .delete(productsToCategoriesTable)
+        .where(eq(productsToCategoriesTable.productId, +id));
+      await tx.insert(productsToCategoriesTable).values(
+        uniqueCatIds.map((catId) => ({
+          productId: +id,
+          categoryId: catId,
+          isPrimary: catId === primaryCatId,
+        })),
       );
     }
-    if (quantity !== undefined) {
-      variantPatch.stock = quantity;
-      touchDefaultVariant = true;
-    }
-    if (weight !== undefined) {
-      variantPatch.weight = weight;
-      touchDefaultVariant = true;
-    }
-    if (images !== undefined) {
-      variantPatch.images = images;
-      touchDefaultVariant = true;
-    }
 
-    if (touchDefaultVariant) {
+    if (
+      price !== undefined ||
+      discount !== undefined ||
+      quantity !== undefined ||
+      weight !== undefined ||
+      images !== undefined ||
+      isActive !== undefined
+    ) {
       await tx
         .update(productVariantsTable)
-        .set(variantPatch)
+        .set({
+          price: updated.price,
+          sellingPrice: computeSellingPrice(updated.price, updated.discount),
+          discountPercent: updated.discount ?? 0,
+          stock: updated.quantity,
+          weight: updated.weight ?? 0,
+          images: updated.images,
+          isActive: updated.isActive,
+          updatedAt: new Date(),
+        })
         .where(
           and(
             eq(productVariantsTable.productId, +id),
@@ -892,13 +935,17 @@ export const updateProduct = async (c: Context) => {
   });
 
   const [result] = await getProductWithRelations(
-    eq(productsTable.id, product.id)
+    eq(productsTable.id, product.id),
   );
 
   if (quantity !== undefined) {
     scheduleLowStockAlertSync([product.id]);
   }
-  await upsertProductById(product.id);
+  if (product.isActive) {
+    await upsertProductById(product.id);
+  } else {
+    await deleteProductDocument(product.id);
+  }
   await purgeProductWrite({
     slugs: [previous.slug, product.slug],
     categoryIds: [previous.categoryId, product.categoryId],
@@ -927,7 +974,7 @@ export const deleteProduct = async (c: Context) => {
           success: false,
           message: "Product not found.",
         },
-        404
+        404,
       );
     }
 
@@ -951,7 +998,7 @@ export const deleteProduct = async (c: Context) => {
         message: "Error occurred while deleting product.",
         error: error instanceof Error ? error.message : "Unknown error",
       },
-      500
+      500,
     );
   }
 };

@@ -15,7 +15,8 @@ import * as ordersSchema from "./schema/orders";
 import * as orderItemsSchema from "./schema/orderItems";
 import * as categoriesSchema from "./schema/categories";
 import * as brandsSchema from "./schema/brands";
-import * as colorImagesSchema from "./schema/colorImage";
+import * as productVariantsSchema from "./schema/productVariants";
+import * as productsToCategoriesSchema from "./schema/productsToCategories";
 import * as commentsSchema from "./schema/comments";
 import * as returnRequestsSchema from "./schema/returnRequests";
 import * as homepageSchema from "./schema/homepage";
@@ -42,7 +43,8 @@ export const db = drizzle({
     ...orderItemsSchema,
     ...categoriesSchema,
     ...brandsSchema,
-    ...colorImagesSchema,
+    ...productVariantsSchema,
+    ...productsToCategoriesSchema,
     ...commentsSchema,
     ...returnRequestsSchema,
     ...homepageSchema,

@@ -3,7 +3,7 @@ import { integer, pgTable, real, varchar } from "drizzle-orm/pg-core";
 import { cartsTable } from "./carts";
 import { productsTable } from "./products";
 import { anonCartsTable } from "./anonCarts";
-import { colorImagesTable } from "./colorImage";
+import { productVariantsTable } from "./productVariants";
 
 export const cartItemsTable = pgTable("cart_items", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -14,7 +14,9 @@ export const cartItemsTable = pgTable("cart_items", {
     .references(() => productsTable.id, { onDelete: "cascade" }),
   cartId: integer("cart_id"),
   anonCartId: varchar("anon_cart_id", { length: 255 }),
-  colorImageId: integer("color_image_id"),
+  variantId: integer("variant_id").references(() => productVariantsTable.id, {
+    onDelete: "set null",
+  }),
 });
 
 export const cartItemsRelations = relations(cartItemsTable, ({ one }) => ({
@@ -30,8 +32,8 @@ export const cartItemsRelations = relations(cartItemsTable, ({ one }) => ({
     fields: [cartItemsTable.productId],
     references: [productsTable.id],
   }),
-  colorImage: one(colorImagesTable, {
-    fields: [cartItemsTable.colorImageId],
-    references: [colorImagesTable.id],
+  variant: one(productVariantsTable, {
+    fields: [cartItemsTable.variantId],
+    references: [productVariantsTable.id],
   }),
 }));

@@ -1,17 +1,24 @@
-import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { db } from "../db";
 import { anonCartsTable } from "../db/schema/anonCarts";
 import { cartItemsTable } from "../db/schema/cartItems";
 import { cartsTable } from "../db/schema/carts";
-import { colorImagesTable } from "../db/schema/colorImage";
+import { couponsTable } from "../db/schema/coupons";
 import { deliveryCostsTable } from "../db/schema/deliveryCosts";
 import { productsTable } from "../db/schema/products";
+import { productVariantsTable } from "../db/schema/productVariants";
 import {
   calculatePriceAfterDiscount,
   calculateProfit,
 } from "../utils/calculateProfit";
+import {
+  computeCouponAmount,
+  couponRejectReason,
+  normalizeCouponCode,
+  syncCartCoupon,
+} from "../utils/coupon";
 import {
   availableStock,
   expireStaleReservations,
@@ -19,13 +26,47 @@ import {
   type DbOrTrx,
   type ProductStock,
 } from "../utils/inventory";
-import {
-  computeCouponAmount,
-  couponRejectReason,
-  normalizeCouponCode,
-  syncCartCoupon,
-} from "../utils/coupon";
-import { couponsTable } from "../db/schema/coupons";
+
+const resolveCartVariant = async (
+  productId: number,
+  requestedVariantId?: number | null,
+) => {
+  if (requestedVariantId) {
+    const [variant] = await db
+      .select()
+      .from(productVariantsTable)
+      .where(
+        and(
+          eq(productVariantsTable.id, requestedVariantId),
+          eq(productVariantsTable.productId, productId),
+          eq(productVariantsTable.isActive, true),
+        ),
+      )
+      .limit(1);
+
+    if (!variant) {
+      throw new HTTPException(400, {
+        message: "Invalid variant selection",
+        cause: "invalid variant",
+      });
+    }
+    return variant;
+  }
+
+  const [defaultVariant] = await db
+    .select()
+    .from(productVariantsTable)
+    .where(
+      and(
+        eq(productVariantsTable.productId, productId),
+        eq(productVariantsTable.isActive, true),
+      ),
+    )
+    .orderBy(desc(productVariantsTable.isDefault), asc(productVariantsTable.id))
+    .limit(1);
+
+  return defaultVariant ?? null;
+};
 
 const cartProductQuantity = async (
   trx: DbOrTrx,
@@ -125,7 +166,7 @@ export const cartLength = async (c: Context) => {
 };
 
 export const createCart = async (c: Context) => {
-  const { productId, increment, deliveryCostId, colorImageId } =
+  const { productId, increment, deliveryCostId, variantId } =
     await c.req.json();
   const user = c.get("user");
 
@@ -143,25 +184,15 @@ export const createCart = async (c: Context) => {
     });
   }
 
-  // If colorImageId is provided, verify it exists and belongs to the product
-  if (colorImageId) {
-    const [colorImage] = await db
-      .select()
-      .from(colorImagesTable)
-      .where(
-        and(
-          eq(colorImagesTable.id, colorImageId),
-          eq(colorImagesTable.productId, productId),
-        ),
-      );
-
-    if (!colorImage) {
-      throw new HTTPException(400, {
-        message: "Invalid color image selection",
-        cause: "invalid color image",
-      });
-    }
+  if (!product.isActive) {
+    throw new HTTPException(400, {
+      message: "Product is currently unavailable",
+      cause: "product inactive",
+    });
   }
+
+  const resolvedVariant = await resolveCartVariant(productId, variantId);
+  const resolvedVariantId = resolvedVariant?.id ?? null;
 
   const cart = await db.transaction(async (trx) => {
     const [cart] = await trx
@@ -195,7 +226,7 @@ export const createCart = async (c: Context) => {
         productId: product.id,
         quantity: 1,
         itemPrice: product.price,
-        colorImageId: colorImageId || null,
+        variantId: resolvedVariantId,
       });
 
       return await cartGetter(trx, user.id);
@@ -207,9 +238,9 @@ export const createCart = async (c: Context) => {
           and(
             eq(cartItemsTable.cartId, cart.id),
             eq(cartItemsTable.productId, product.id),
-            colorImageId
-              ? eq(cartItemsTable.colorImageId, colorImageId)
-              : isNull(cartItemsTable.colorImageId),
+            resolvedVariantId
+              ? eq(cartItemsTable.variantId, resolvedVariantId)
+              : isNull(cartItemsTable.variantId),
           ),
         )
         .limit(1);
@@ -219,7 +250,6 @@ export const createCart = async (c: Context) => {
       }
 
       if (existingCartItem) {
-        // Update existing cart item
         await trx
           .update(cartItemsTable)
           .set({
@@ -232,13 +262,12 @@ export const createCart = async (c: Context) => {
           })
           .where(eq(cartItemsTable.id, existingCartItem.id));
       } else {
-        // Add new cart item
         await trx.insert(cartItemsTable).values({
           cartId: cart.id,
           productId: product.id,
           quantity: 1,
           itemPrice: product.price,
-          colorImageId: colorImageId || null,
+          variantId: resolvedVariantId,
         });
       }
 
@@ -306,7 +335,7 @@ export const getAnonCart = async (c: Context) => {
 };
 
 export const createAnonCart = async (c: Context) => {
-  const { productId, increment, deliveryCostId, colorImageId } =
+  const { productId, increment, deliveryCostId, variantId } =
     await c.req.json();
   const { anoncartid } = await c.req.header();
 
@@ -324,25 +353,15 @@ export const createAnonCart = async (c: Context) => {
     });
   }
 
-  // If colorImageId is provided, verify it exists and belongs to the product
-  if (colorImageId) {
-    const [colorImage] = await db
-      .select()
-      .from(colorImagesTable)
-      .where(
-        and(
-          eq(colorImagesTable.id, colorImageId),
-          eq(colorImagesTable.productId, productId),
-        ),
-      );
-
-    if (!colorImage) {
-      throw new HTTPException(400, {
-        message: "Invalid color image selection",
-        cause: "invalid color image",
-      });
-    }
+  if (!product.isActive) {
+    throw new HTTPException(400, {
+      message: "Product is currently unavailable",
+      cause: "product inactive",
+    });
   }
+
+  const resolvedVariant = await resolveCartVariant(productId, variantId);
+  const resolvedVariantId = resolvedVariant?.id ?? null;
 
   const cart = await db.transaction(async (trx) => {
     // No anonCartId header on first add — skip lookup (+undefined === NaN breaks PG).
@@ -378,7 +397,7 @@ export const createAnonCart = async (c: Context) => {
         productId: product.id,
         quantity: 1,
         itemPrice: product.price,
-        colorImageId: colorImageId || null,
+        variantId: resolvedVariantId,
       });
 
       return await anonCartGetter(trx, createdCart.id);
@@ -390,9 +409,9 @@ export const createAnonCart = async (c: Context) => {
           and(
             eq(cartItemsTable.cartId, cart.id),
             eq(cartItemsTable.productId, product.id),
-            colorImageId
-              ? eq(cartItemsTable.colorImageId, colorImageId)
-              : isNull(cartItemsTable.colorImageId),
+            resolvedVariantId
+              ? eq(cartItemsTable.variantId, resolvedVariantId)
+              : isNull(cartItemsTable.variantId),
           ),
         )
         .limit(1);
@@ -402,7 +421,6 @@ export const createAnonCart = async (c: Context) => {
       }
 
       if (existingCartItem) {
-        // Update existing cart item
         await trx
           .update(cartItemsTable)
           .set({
@@ -415,13 +433,12 @@ export const createAnonCart = async (c: Context) => {
           })
           .where(eq(cartItemsTable.id, existingCartItem.id));
       } else {
-        // Add new cart item
         await trx.insert(cartItemsTable).values({
           cartId: cart.id,
           productId: product.id,
           quantity: 1,
           itemPrice: product.price,
-          colorImageId: colorImageId || null,
+          variantId: resolvedVariantId,
         });
       }
 
@@ -531,22 +548,20 @@ export const deleteCartItem = async (c: Context) => {
       const qty = cartItem.cart_items.quantity;
       const unitAfterDiscount = calculatePriceAfterDiscount(
         products.price,
-        products.discount || 0
+        products.discount || 0,
       );
       const unitProfit = calculateProfit(
         products.price,
-        products.discount || 0
+        products.discount || 0,
       );
 
       await trx
         .update(cartsTable)
         .set({
           price: cart.price - cartItem.cart_items.itemPrice,
-          profitFromDiscount:
-            (cart.profitFromDiscount || 0) - unitProfit * qty,
+          profitFromDiscount: (cart.profitFromDiscount || 0) - unitProfit * qty,
           totalDiscountPercentage: cart.totalDiscountPercentage || 0,
-          discountPrice:
-            (cart.discountPrice || 0) - unitAfterDiscount * qty,
+          discountPrice: (cart.discountPrice || 0) - unitAfterDiscount * qty,
         })
         .where(eq(cartsTable.userId, user.id));
 
@@ -584,12 +599,14 @@ export const applyCoupon = async (c: Context) => {
 
     const reason = couponRejectReason(coupon, existing.discountPrice || 0);
     if (reason || !coupon) {
-      throw new HTTPException(400, { message: reason || "کد تخفیف معتبر نیست" });
+      throw new HTTPException(400, {
+        message: reason || "کد تخفیف معتبر نیست",
+      });
     }
 
     const couponAmount = computeCouponAmount(
       coupon,
-      existing.discountPrice || 0
+      existing.discountPrice || 0,
     );
 
     await trx
@@ -715,7 +732,7 @@ export const matchAnonCart = async (c: Context) => {
   const { userId } = await c.req.json();
 
   const result = await db.transaction(async (trx) => {
-    const anonCart = await anonCartGetter(db, +anoncartid);
+    const anonCart = await anonCartGetter(trx, +anoncartid);
 
     if (!anonCart) {
       throw new HTTPException(400, {
@@ -724,15 +741,15 @@ export const matchAnonCart = async (c: Context) => {
       });
     }
 
-    const isCartExist = await db.query.cartsTable.findFirst({
+    const isCartExist = await trx.query.cartsTable.findFirst({
       where: eq(cartsTable.userId, userId),
     });
 
     if (isCartExist) {
-      await db.delete(cartsTable).where(eq(cartsTable.userId, userId));
+      await trx.delete(cartsTable).where(eq(cartsTable.userId, userId));
     }
 
-    const [cart] = await db
+    const [cart] = await trx
       .insert(cartsTable)
       .values({
         userId,
@@ -744,26 +761,25 @@ export const matchAnonCart = async (c: Context) => {
       })
       .returning();
 
-    anonCart.cartItems.forEach(async (item) => {
-      await db.insert(cartItemsTable).values({
+    for (const item of anonCart.cartItems) {
+      await trx.insert(cartItemsTable).values({
         cartId: cart.id,
         productId: item.productId,
+        variantId: item.variantId ?? null,
         quantity: item.quantity,
         itemPrice: item.itemPrice,
       });
-    });
-
-    await db.delete(anonCartsTable).where(eq(anonCartsTable.id, +anoncartid));
-
-    if (Array.isArray(anonCart.cartItems)) {
-      anonCart.cartItems.forEach(async (item) => {
-        await db.delete(cartItemsTable).where(eq(cartItemsTable.id, item.id));
-      });
     }
 
-    const cartQuery = await cartGetter(trx, cart.id);
+    await trx.delete(anonCartsTable).where(eq(anonCartsTable.id, +anoncartid));
 
-    return cartQuery;
+    if (Array.isArray(anonCart.cartItems)) {
+      for (const item of anonCart.cartItems) {
+        await trx.delete(cartItemsTable).where(eq(cartItemsTable.id, item.id));
+      }
+    }
+
+    return await cartGetter(trx, userId);
   });
 
   return c.json({
@@ -772,13 +788,13 @@ export const matchAnonCart = async (c: Context) => {
     message: "Cart replaced successfully",
   });
 };
+
 export const cartGetter = async <
   T extends Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db,
 >(
   trx: T,
   userId: number,
 ) => {
-  // First, get the cart
   const [cart] = await trx
     .select()
     .from(cartsTable)
@@ -786,7 +802,6 @@ export const cartGetter = async <
 
   if (!cart) return null;
 
-  // Get the delivery cost if it exists
   let deliveryCost = null;
   if (cart.deliveryCostId) {
     const [cost] = await trx
@@ -804,17 +819,23 @@ export const cartGetter = async <
     }
   }
 
-  // Get the cart items with their products
   const cartItems = await trx
     .select({
       id: cartItemsTable.id,
       productId: cartItemsTable.productId,
+      variantId: cartItemsTable.variantId,
       quantity: cartItemsTable.quantity,
       itemPrice: cartItemsTable.itemPrice,
-      colorImage: {
-        images: colorImagesTable.images,
-        id: colorImagesTable.id,
-        name: colorImagesTable.name,
+      variant: {
+        id: productVariantsTable.id,
+        title: productVariantsTable.title,
+        options: productVariantsTable.options,
+        price: productVariantsTable.price,
+        sellingPrice: productVariantsTable.sellingPrice,
+        stock: productVariantsTable.stock,
+        isUnlimitedStock: productVariantsTable.isUnlimitedStock,
+        images: productVariantsTable.images,
+        isActive: productVariantsTable.isActive,
       },
       product: {
         id: productsTable.id,
@@ -829,6 +850,7 @@ export const cartGetter = async <
         description: productsTable.description,
         images: productsTable.images,
         point: productsTable.point,
+        isActive: productsTable.isActive,
         createdAt: productsTable.createdAt,
         updatedAt: productsTable.updatedAt,
       },
@@ -839,15 +861,14 @@ export const cartGetter = async <
     )
     .leftJoin(productsTable, eq(productsTable.id, cartItemsTable.productId))
     .leftJoin(
-      colorImagesTable,
+      productVariantsTable,
       and(
-        eq(colorImagesTable.id, cartItemsTable.colorImageId),
-        eq(colorImagesTable.productId, productsTable.id),
+        eq(productVariantsTable.id, cartItemsTable.variantId),
+        eq(productVariantsTable.productId, productsTable.id),
       ),
     )
     .orderBy(desc(cartItemsTable.id));
 
-  // Return the complete cart object
   return {
     ...cart,
     deliveryCost: deliveryCost || {},
@@ -859,9 +880,8 @@ const anonCartGetter = async <
   T extends Parameters<Parameters<typeof db.transaction>[0]>[0] | typeof db,
 >(
   trx: T,
-  cartId: number, // Renamed from userId for clarity since it's actually the cart ID
+  cartId: number,
 ) => {
-  // First, get the anonymous cart
   const [cart] = await trx
     .select()
     .from(anonCartsTable)
@@ -869,7 +889,6 @@ const anonCartGetter = async <
 
   if (!cart) return null;
 
-  // Get the delivery cost if it exists
   let deliveryCost = null;
   if (cart.deliveryCostId) {
     const [cost] = await trx
@@ -887,17 +906,23 @@ const anonCartGetter = async <
     }
   }
 
-  // Get the cart items with their products
   const cartItems = await trx
     .select({
       id: cartItemsTable.id,
       productId: cartItemsTable.productId,
+      variantId: cartItemsTable.variantId,
       quantity: cartItemsTable.quantity,
       itemPrice: cartItemsTable.itemPrice,
-      colorImage: {
-        images: colorImagesTable.images,
-        id: colorImagesTable.id,
-        name: colorImagesTable.name,
+      variant: {
+        id: productVariantsTable.id,
+        title: productVariantsTable.title,
+        options: productVariantsTable.options,
+        price: productVariantsTable.price,
+        sellingPrice: productVariantsTable.sellingPrice,
+        stock: productVariantsTable.stock,
+        isUnlimitedStock: productVariantsTable.isUnlimitedStock,
+        images: productVariantsTable.images,
+        isActive: productVariantsTable.isActive,
       },
       product: {
         id: productsTable.id,
@@ -912,6 +937,7 @@ const anonCartGetter = async <
         description: productsTable.description,
         images: productsTable.images,
         point: productsTable.point,
+        isActive: productsTable.isActive,
         createdAt: productsTable.createdAt,
         updatedAt: productsTable.updatedAt,
       },
@@ -922,15 +948,14 @@ const anonCartGetter = async <
     )
     .leftJoin(productsTable, eq(productsTable.id, cartItemsTable.productId))
     .leftJoin(
-      colorImagesTable,
+      productVariantsTable,
       and(
-        eq(colorImagesTable.id, cartItemsTable.colorImageId),
-        eq(colorImagesTable.productId, productsTable.id),
+        eq(productVariantsTable.id, cartItemsTable.variantId),
+        eq(productVariantsTable.productId, productsTable.id),
       ),
     )
     .orderBy(desc(cartItemsTable.id));
 
-  // Return the complete cart object
   return {
     ...cart,
     deliveryCost: deliveryCost || {},

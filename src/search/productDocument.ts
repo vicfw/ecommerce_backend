@@ -13,7 +13,8 @@ export type ProductIndexSource = {
   categorySlug: string | null;
   brandName: string | null;
   brandSlug: string | null;
-  colors: string[] | null;
+  categoryIds: Array<number | string> | null;
+  isActive: boolean;
   badgeIds: Array<number | string> | null;
 };
 
@@ -29,23 +30,10 @@ export type ProductSearchDocument = {
   brandId: number | null;
   brandSlug: string;
   price: number;
-  colors: string[];
+  categoryIds: number[];
+  isActive: boolean;
   badgeIds: number[];
   createdAt: number;
-};
-
-const uniqueNormalized = (values: string[] | null | undefined) => {
-  const seen = new Set<string>();
-  const result: string[] = [];
-
-  for (const value of values ?? []) {
-    const normalized = normalizePersianText(value);
-    if (!normalized || seen.has(normalized)) continue;
-    seen.add(normalized);
-    result.push(normalized);
-  }
-
-  return result;
 };
 
 const uniqueIds = (values: Array<number | string> | null | undefined) => {
@@ -84,7 +72,8 @@ export function toProductDocument(
     brandId: source.brandId,
     brandSlug: source.brandSlug ?? "",
     price: source.price,
-    colors: uniqueNormalized(source.colors),
+    categoryIds: uniqueIds([source.categoryId, ...(source.categoryIds ?? [])]),
+    isActive: source.isActive,
     badgeIds: uniqueIds(source.badgeIds),
     createdAt: toCreatedAt(source.createdAt),
   };

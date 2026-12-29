@@ -10,6 +10,8 @@ import { productsTable } from "../schema/products";
 import { usersTable } from "../schema/users";
 import { address, badge, deliveryCost, productsSeed, user } from "./data";
 import { reindexAllProducts } from "../../search/productIndex";
+import { productVariantsTable } from "../schema/productVariants";
+import { productsToCategoriesTable } from "../schema/productsToCategories";
 
 const main = async () => {
   let createdUserId: number | undefined;
@@ -97,16 +99,39 @@ const main = async () => {
   }
 
   for (const element of productsSeed) {
-    const defaultColorImage = element.images?.[0] ?? "";
     const [product] = await db
       .insert(productsTable)
       .values({
         ...element,
         categoryId: category.id,
         brandId: brand.id,
-        defaultColorImage,
       })
       .returning();
+
+    await db.insert(productVariantsTable).values({
+      productId: product.id,
+      title: "Default",
+      price: product.price,
+      sellingPrice: Math.max(
+        0,
+        Math.round(product.price * (1 - (product.discount ?? 0) / 100)),
+      ),
+      discountPercent: product.discount ?? 0,
+      stock: product.quantity,
+      weight: product.weight ?? 0,
+      images: product.images,
+      isDefault: true,
+      isActive: true,
+    });
+
+    await db
+      .insert(productsToCategoriesTable)
+      .values({
+        productId: product.id,
+        categoryId: category.id,
+        isPrimary: true,
+      })
+      .onConflictDoNothing();
 
     if (createdBadgeIds[0]) {
       await db.insert(badgesToProducts).values({

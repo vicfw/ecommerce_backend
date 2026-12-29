@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { db } from "../db";
 import { addressesTable } from "../db/schema/addresses";
@@ -31,15 +31,17 @@ export const orderPayableAmount = (order: {
   deliveryAmount: number | null;
   couponAmount?: number | null;
 }) =>
-  Math.max(0, (Number(order.totalAmount) || 0) - (Number(order.couponAmount) || 0)) +
-  (Number(order.deliveryAmount) || 0);
+  Math.max(
+    0,
+    (Number(order.totalAmount) || 0) - (Number(order.couponAmount) || 0),
+  ) + (Number(order.deliveryAmount) || 0);
 
 export const isPaymentInFlight = (
   order: {
     paymentTrackId: string | null;
     paymentInitStartedAt: Date | string | null;
   },
-  now = Date.now()
+  now = Date.now(),
 ) => {
   if (order.paymentTrackId) return true;
   if (!order.paymentInitStartedAt) return false;
@@ -58,7 +60,7 @@ const moneyFromCart = (cart: CartSnapshot) => ({
 
 const quantitiesMatch = (
   left: Map<number, number>,
-  right: Map<number, number>
+  right: Map<number, number>,
 ) => {
   if (left.size !== right.size) {
     return false;
@@ -81,8 +83,8 @@ const loadPendingReservedOrder = async (trx: DbOrTrx, userId: number) => {
       and(
         eq(ordersTable.userId, userId),
         eq(ordersTable.status, "pending"),
-        eq(ordersTable.inventoryStatus, "reserved")
-      )
+        eq(ordersTable.inventoryStatus, "reserved"),
+      ),
     )
     .for("update");
 
@@ -92,7 +94,7 @@ const loadPendingReservedOrder = async (trx: DbOrTrx, userId: number) => {
 const syncPendingOrderFromCart = async (
   trx: DbOrTrx,
   pending: PendingOrder,
-  cart: CartSnapshot
+  cart: CartSnapshot,
 ) => {
   const [updated] = await trx
     .update(ordersTable)
@@ -110,8 +112,11 @@ const syncPendingOrderFromCart = async (
       .where(
         and(
           eq(orderItemsTable.orderId, pending.id),
-          eq(orderItemsTable.productId, item.productId)
-        )
+          eq(orderItemsTable.productId, item.productId),
+          item.variantId != null
+            ? eq(orderItemsTable.variantId, item.variantId)
+            : isNull(orderItemsTable.variantId),
+        ),
       );
   }
 
@@ -122,7 +127,7 @@ const insertOrderFromCart = async (
   trx: DbOrTrx,
   userId: number,
   cart: CartSnapshot,
-  addressId: number
+  addressId: number,
 ) => {
   const quantities = groupQuantitiesByProductId(cart.cartItems);
   await reserve(trx, quantities);
@@ -148,6 +153,7 @@ const insertOrderFromCart = async (
       orderId: order.id,
       price: item.itemPrice,
       productId: item.productId,
+      variantId: item.variantId ?? null,
       quantity: item.quantity,
     });
   }
@@ -167,96 +173,98 @@ const unwrapOutcome = (outcome: PendingOutcome): PendingOrder => {
  * Serializes on the user row. Does not delete the cart.
  */
 export const createPendingOrderFromCart = async (
-  userId: number
+  userId: number,
 ): Promise<PendingOrder> => {
   try {
-    const outcome = await db.transaction(async (trx): Promise<PendingOutcome> => {
-      await lockUserRow(trx, userId);
+    const outcome = await db.transaction(
+      async (trx): Promise<PendingOutcome> => {
+        await lockUserRow(trx, userId);
 
-      let cart = await cartGetter(trx, userId);
-      if (cart) {
-        await syncCartCoupon(trx, cart.id);
-        cart = await cartGetter(trx, userId);
-      }
-      const pending = await loadPendingReservedOrder(trx, userId);
-      const cartItems = cart?.cartItems ?? [];
-      const cartEmpty = cartItems.length === 0;
-      const touchedProductIds: number[] = [];
+        let cart = await cartGetter(trx, userId);
+        if (cart) {
+          await syncCartCoupon(trx, cart.id);
+          cart = await cartGetter(trx, userId);
+        }
+        const pending = await loadPendingReservedOrder(trx, userId);
+        const cartItems = cart?.cartItems ?? [];
+        const cartEmpty = cartItems.length === 0;
+        const touchedProductIds: number[] = [];
 
-      if (pending) {
-        const paymentInFlight = isPaymentInFlight(pending);
+        if (pending) {
+          const paymentInFlight = isPaymentInFlight(pending);
 
-        if (cartEmpty) {
-          if (paymentInFlight) {
-            return { kind: "order", order: pending, touchedProductIds };
+          if (cartEmpty) {
+            if (paymentInFlight) {
+              return { kind: "order", order: pending, touchedProductIds };
+            }
+
+            const pendingQuantities = await quantitiesForOrder(trx, pending.id);
+            touchedProductIds.push(...pendingQuantities.keys());
+            await cancelReservedOrder(trx, pending.id);
+            return {
+              kind: "error",
+              message: "Cart is empty",
+              touchedProductIds,
+            };
           }
 
           const pendingQuantities = await quantitiesForOrder(trx, pending.id);
+          const cartQuantities = groupQuantitiesByProductId(cartItems);
+          if (
+            quantitiesMatch(pendingQuantities, cartQuantities) ||
+            paymentInFlight
+          ) {
+            if (!paymentInFlight && cart) {
+              return {
+                kind: "order",
+                order: await syncPendingOrderFromCart(trx, pending, cart),
+                touchedProductIds,
+              };
+            }
+            return { kind: "order", order: pending, touchedProductIds };
+          }
+
           touchedProductIds.push(...pendingQuantities.keys());
           await cancelReservedOrder(trx, pending.id);
+        } else if (cartEmpty) {
+          return { kind: "error", message: "Cart is empty", touchedProductIds };
+        }
+
+        const [defaultAddress] = await trx
+          .select()
+          .from(addressesTable)
+          .where(
+            and(
+              eq(addressesTable.userId, userId),
+              eq(addressesTable.isDefault, true),
+            ),
+          );
+
+        if (!defaultAddress) {
           return {
             kind: "error",
-            message: "Cart is empty",
+            message: "Please add a default address",
             touchedProductIds,
           };
         }
 
-        const pendingQuantities = await quantitiesForOrder(trx, pending.id);
-        const cartQuantities = groupQuantitiesByProductId(cartItems);
-        if (
-          quantitiesMatch(pendingQuantities, cartQuantities) ||
-          paymentInFlight
-        ) {
-          if (!paymentInFlight && cart) {
-            return {
-              kind: "order",
-              order: await syncPendingOrderFromCart(trx, pending, cart),
-              touchedProductIds,
-            };
-          }
-          return { kind: "order", order: pending, touchedProductIds };
+        if (!cart) {
+          return { kind: "error", message: "Cart is empty", touchedProductIds };
         }
 
-        touchedProductIds.push(...pendingQuantities.keys());
-        await cancelReservedOrder(trx, pending.id);
-      } else if (cartEmpty) {
-        return { kind: "error", message: "Cart is empty", touchedProductIds };
-      }
-
-      const [defaultAddress] = await trx
-        .select()
-        .from(addressesTable)
-        .where(
-          and(
-            eq(addressesTable.userId, userId),
-            eq(addressesTable.isDefault, true)
-          )
+        const order = await insertOrderFromCart(
+          trx,
+          userId,
+          cart,
+          defaultAddress.id,
+        );
+        touchedProductIds.push(
+          ...groupQuantitiesByProductId(cart.cartItems).keys(),
         );
 
-      if (!defaultAddress) {
-        return {
-          kind: "error",
-          message: "Please add a default address",
-          touchedProductIds,
-        };
-      }
-
-      if (!cart) {
-        return { kind: "error", message: "Cart is empty", touchedProductIds };
-      }
-
-      const order = await insertOrderFromCart(
-        trx,
-        userId,
-        cart,
-        defaultAddress.id
-      );
-      touchedProductIds.push(
-        ...groupQuantitiesByProductId(cart.cartItems).keys()
-      );
-
-      return { kind: "order", order, touchedProductIds };
-    });
+        return { kind: "order", order, touchedProductIds };
+      },
+    );
 
     await afterInventoryCommit(outcome.touchedProductIds);
     return unwrapOutcome(outcome);

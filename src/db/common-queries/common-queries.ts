@@ -12,6 +12,7 @@ export const joinOrderItemQuery = () => {
       THEN JSON_BUILD_OBJECT(
         'id', ${orderItemsTable.id},
         'productId', ${orderItemsTable.productId},
+        'variantId', ${orderItemsTable.variantId},
         'quantity', ${orderItemsTable.quantity},
         'itemPrice', ${orderItemsTable.price},
         'product', CASE 

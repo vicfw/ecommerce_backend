@@ -1,17 +1,14 @@
-import { eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, exists, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db";
 import { badgesToProducts } from "../db/schema/badgesToProducts";
 import { brandsTable } from "../db/schema/brands";
 import { categoriesTable } from "../db/schema/categories";
-import { colorImagesTable } from "../db/schema/colorImage";
 import { productsTable } from "../db/schema/products";
+import { productsToCategoriesTable } from "../db/schema/productsToCategories";
 import { logger } from "../lib/logger";
 import { getMeiliClient, isMeiliConfigured } from "./client";
 import { normalizePersianText } from "./normalizePersianText";
-import {
-  toProductDocument,
-  type ProductIndexSource,
-} from "./productDocument";
+import { toProductDocument, type ProductIndexSource } from "./productDocument";
 
 export const PRODUCTS_INDEX = "products";
 export const MEILI_MAX_HITS = 10_000;
@@ -19,7 +16,7 @@ const INDEX_BATCH_SIZE = 500;
 
 const waitForTask = async (
   client: NonNullable<ReturnType<typeof getMeiliClient>>,
-  task: { taskUid: number }
+  task: { taskUid: number },
 ) => {
   await client.tasks.waitForTask(task.taskUid);
 };
@@ -33,7 +30,6 @@ export type ProductSearchParams = {
   brandId?: number | null;
   minPrice?: number;
   maxPrice?: number;
-  color?: string;
   badgeId?: number;
 };
 
@@ -42,16 +38,13 @@ export type ProductSearchHits = {
   total: number;
 };
 
-const quoteFilterValue = (value: string) =>
-  `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-
 export const buildProductSearchFilter = (
-  params: ProductSearchParams
+  params: ProductSearchParams,
 ): string | undefined => {
   const parts: string[] = [];
 
   if (params.categoryIds?.length) {
-    parts.push(`categoryId IN [${params.categoryIds.join(", ")}]`);
+    parts.push(`categoryIds IN [${params.categoryIds.join(", ")}]`);
   }
 
   if (params.brandId != null) {
@@ -64,11 +57,6 @@ export const buildProductSearchFilter = (
 
   if (params.maxPrice != null) {
     parts.push(`price <= ${params.maxPrice}`);
-  }
-
-  if (params.color) {
-    const color = normalizePersianText(params.color);
-    if (color) parts.push(`colors = ${quoteFilterValue(color)}`);
   }
 
   if (params.badgeId != null) {
@@ -119,12 +107,13 @@ export const ensureProductIndex = async () => {
         displayedAttributes: ["id"],
         filterableAttributes: [
           "categoryId",
+          "categoryIds",
           "categorySlug",
           "brandId",
           "brandSlug",
           "price",
-          "colors",
           "badgeIds",
+          "isActive",
         ],
         sortableAttributes: ["price", "createdAt"],
         pagination: { maxTotalHits: MEILI_MAX_HITS },
@@ -150,18 +139,19 @@ export const loadProductsForIndex = (where?: SQL) => {
       price: productsTable.price,
       categoryId: productsTable.categoryId,
       brandId: productsTable.brandId,
+      isActive: productsTable.isActive,
       createdAt: productsTable.createdAt,
       categoryName: categoriesTable.name,
       categorySlug: categoriesTable.slug,
       brandName: brandsTable.name,
       brandSlug: brandsTable.slug,
-      colors: sql<string[]>`
+      categoryIds: sql<number[]>`
         COALESCE(
-          ARRAY_AGG(DISTINCT ${colorImagesTable.name})
-            FILTER (WHERE ${colorImagesTable.name} IS NOT NULL),
-          '{}'::text[]
+          ARRAY_AGG(DISTINCT ${productsToCategoriesTable.categoryId})
+            FILTER (WHERE ${productsToCategoriesTable.categoryId} IS NOT NULL),
+          '{}'::int[]
         )
-      `.as("colors"),
+      `.as("categoryIds"),
       badgeIds: sql<number[]>`
         COALESCE(
           ARRAY_AGG(DISTINCT ${badgesToProducts.badgeId})
@@ -171,18 +161,15 @@ export const loadProductsForIndex = (where?: SQL) => {
       `.as("badgeIds"),
     })
     .from(productsTable)
-    .leftJoin(
-      categoriesTable,
-      eq(productsTable.categoryId, categoriesTable.id)
-    )
+    .leftJoin(categoriesTable, eq(productsTable.categoryId, categoriesTable.id))
     .leftJoin(brandsTable, eq(productsTable.brandId, brandsTable.id))
     .leftJoin(
       badgesToProducts,
-      eq(productsTable.id, badgesToProducts.productId)
+      eq(productsTable.id, badgesToProducts.productId),
     )
     .leftJoin(
-      colorImagesTable,
-      eq(productsTable.id, colorImagesTable.productId)
+      productsToCategoriesTable,
+      eq(productsTable.id, productsToCategoriesTable.productId),
     )
     .where(where ?? sql`true`)
     .groupBy(productsTable.id, categoriesTable.id, brandsTable.id);
@@ -198,14 +185,14 @@ const addDocuments = async (rows: ProductIndexSource[]) => {
 
   for (let i = 0; i < documents.length; i += INDEX_BATCH_SIZE) {
     const task = await index.addDocuments(
-      documents.slice(i, i + INDEX_BATCH_SIZE)
+      documents.slice(i, i + INDEX_BATCH_SIZE),
     );
     await waitForTask(client, task);
   }
 };
 
 export const searchProductIds = async (
-  params: ProductSearchParams
+  params: ProductSearchParams,
 ): Promise<ProductSearchHits | null> => {
   const query = normalizePersianText(params.q);
   if (!query) return { ids: [], total: 0 };
@@ -222,16 +209,15 @@ export const searchProductIds = async (
     const filter = buildProductSearchFilter(params);
     const sort = meiliSort(params.sort);
 
-    const result = await client.index(PRODUCTS_INDEX).search<{ id: number }>(
-      query,
-      {
+    const result = await client
+      .index(PRODUCTS_INDEX)
+      .search<{ id: number }>(query, {
         offset,
         limit: Math.max(limit, 1),
         ...(filter ? { filter } : {}),
         ...(sort ? { sort } : {}),
         attributesToRetrieve: ["id"],
-      }
-    );
+      });
 
     const ids = result.hits
       .map((hit) => Number(hit.id))
@@ -251,7 +237,10 @@ export const upsertProductById = async (id: number) => {
   try {
     if (!isMeiliConfigured()) return;
     const [row] = await loadProductsForIndex(eq(productsTable.id, id));
-    if (!row) return;
+    if (!row || !row.isActive) {
+      await deleteProductDocument(id);
+      return;
+    }
     await addDocuments([row]);
   } catch (err) {
     logger.error({ err, productId: id }, "meili_upsert_product_failed");
@@ -273,7 +262,9 @@ export const deleteProductDocument = async (id: number) => {
 export const reindexProductsByBrandId = async (brandId: number) => {
   try {
     if (!isMeiliConfigured()) return;
-    const rows = await loadProductsForIndex(eq(productsTable.brandId, brandId));
+    const rows = await loadProductsForIndex(
+      and(eq(productsTable.brandId, brandId), eq(productsTable.isActive, true)),
+    );
     await addDocuments(rows);
   } catch (err) {
     logger.error({ err, brandId }, "meili_reindex_brand_failed");
@@ -284,7 +275,23 @@ export const reindexProductsByCategoryId = async (categoryId: number) => {
   try {
     if (!isMeiliConfigured()) return;
     const rows = await loadProductsForIndex(
-      eq(productsTable.categoryId, categoryId)
+      and(
+        eq(productsTable.isActive, true),
+        or(
+          eq(productsTable.categoryId, categoryId),
+          exists(
+            db
+              .select({ productId: productsToCategoriesTable.productId })
+              .from(productsToCategoriesTable)
+              .where(
+                and(
+                  eq(productsToCategoriesTable.productId, productsTable.id),
+                  eq(productsToCategoriesTable.categoryId, categoryId),
+                ),
+              ),
+          ),
+        ),
+      ),
     );
     await addDocuments(rows);
   } catch (err) {
@@ -298,7 +305,14 @@ export const reindexAllProducts = async () => {
     return { indexed: 0, skipped: true as const };
   }
 
-  const rows = await loadProductsForIndex();
+  const client = getMeiliClient();
+  if (client) {
+    await ensureProductIndex();
+    const clearTask = await client.index(PRODUCTS_INDEX).deleteAllDocuments();
+    await waitForTask(client, clearTask);
+  }
+
+  const rows = await loadProductsForIndex(eq(productsTable.isActive, true));
   await addDocuments(rows);
   logger.info({ indexed: rows.length }, "meili_reindex_completed");
   return { indexed: rows.length, skipped: false as const };

@@ -7,7 +7,7 @@ import { badgesTable } from "../db/schema/badges";
 import { badgesToProducts } from "../db/schema/badgesToProducts";
 import { brandsTable } from "../db/schema/brands";
 import { categoriesTable } from "../db/schema/categories";
-import { colorImagesTable } from "../db/schema/colorImage";
+import { productVariantsTable } from "../db/schema/productVariants";
 import { commentsTable } from "../db/schema/comments";
 import { productsTable } from "../db/schema/products";
 import { builderFunc } from "../utils";
@@ -72,18 +72,31 @@ const getProductWithRelations = (whereClause: SQL<unknown>) => {
           '[]'
         )
       `.as("badges"),
+      defaultColorImage: sql<string>`
+        COALESCE(
+          (
+            SELECT ${productVariantsTable.images}[1]
+            FROM ${productVariantsTable}
+            WHERE ${productVariantsTable.productId} = ${productsTable.id}
+              AND ${productVariantsTable.isDefault} = true
+            LIMIT 1
+          ),
+          ${productsTable.images}[1],
+          ''
+        )
+      `.as("defaultColorImage"),
       colorImages: sql<string>`
         COALESCE(
           JSON_AGG(
-            CASE WHEN ${colorImagesTable.id} IS NOT NULL 
+            CASE WHEN ${productVariantsTable.id} IS NOT NULL
             THEN JSON_BUILD_OBJECT(
-              'id', ${colorImagesTable.id},
-              'images', ${colorImagesTable.images},
-              'colorImage', ${colorImagesTable.colorImage},
-              'name', ${colorImagesTable.name}
+              'id', ${productVariantsTable.id},
+              'images', ${productVariantsTable.images},
+              'colorImage', ${productVariantsTable.images}[1],
+              'name', ${productVariantsTable.title}
             )
             ELSE NULL END
-          ) FILTER (WHERE ${colorImagesTable.id} IS NOT NULL),
+          ) FILTER (WHERE ${productVariantsTable.id} IS NOT NULL),
           '[]'
         )
       `.as("colorImages"),
@@ -95,8 +108,12 @@ const getProductWithRelations = (whereClause: SQL<unknown>) => {
     )
     .leftJoin(badgesTable, eq(badgesToProducts.badgeId, badgesTable.id))
     .leftJoin(
-      colorImagesTable,
-      eq(colorImagesTable.productId, productsTable.id)
+      productVariantsTable,
+      and(
+        eq(productVariantsTable.productId, productsTable.id),
+        eq(productVariantsTable.isDefault, false),
+        eq(productVariantsTable.isActive, true),
+      ),
     )
     .where(whereClause)
     .groupBy(productsTable.id);
@@ -205,15 +222,16 @@ const buildProductFilterConditions = async (
     conditions.push(
       exists(
         db
-          .select({ id: colorImagesTable.id })
-          .from(colorImagesTable)
+          .select({ id: productVariantsTable.id })
+          .from(productVariantsTable)
           .where(
             and(
-              eq(colorImagesTable.productId, productsTable.id),
-              ilike(colorImagesTable.name, query.color)
-            )
-          )
-      )
+              eq(productVariantsTable.productId, productsTable.id),
+              eq(productVariantsTable.isActive, true),
+              ilike(productVariantsTable.title, query.color),
+            ),
+          ),
+      ),
     );
   }
 
@@ -333,7 +351,6 @@ export const getProducts = async (c: Context) => {
           query.maxPrice && !Number.isNaN(+query.maxPrice)
             ? +query.maxPrice
             : undefined,
-        color: query.color,
         badgeId:
           badgeRaw && !Number.isNaN(+badgeRaw) ? +badgeRaw : undefined,
       });
@@ -546,16 +563,24 @@ export const getProductFilters = async (c: Context) => {
 
     const colors = await db
       .selectDistinct({
-        name: colorImagesTable.name,
-        colorImage: colorImagesTable.colorImage,
+        name: productVariantsTable.title,
+        colorImage: sql<string>`${productVariantsTable.images}[1]`.as(
+          "colorImage",
+        ),
       })
-      .from(colorImagesTable)
+      .from(productVariantsTable)
       .innerJoin(
         productsTable,
-        eq(productsTable.id, colorImagesTable.productId)
+        eq(productsTable.id, productVariantsTable.productId),
       )
-      .where(scopeCondition)
-      .orderBy(asc(colorImagesTable.name));
+      .where(
+        and(
+          scopeCondition,
+          eq(productVariantsTable.isActive, true),
+          eq(productVariantsTable.isDefault, false),
+        ),
+      )
+      .orderBy(asc(productVariantsTable.title));
 
     const categories = categoryIds
       ? await db
@@ -663,8 +688,6 @@ export const createProduct = async (c: Context) => {
     discount,
     categoryId,
     brandId,
-    colorImageIds,
-    defaultColorImage,
   } = await c.req.json();
 
   const product = await db.transaction(async (tx) => {
@@ -680,11 +703,27 @@ export const createProduct = async (c: Context) => {
         images,
         weight: weight ?? 0,
         discount: discount ?? 0,
-        defaultColorImage: defaultColorImage || images?.[0] || "",
         categoryId,
         brandId,
       })
       .returning();
+
+    const discountPercent = discount ?? 0;
+    await tx.insert(productVariantsTable).values({
+      productId: created.id,
+      title: "Default",
+      price,
+      sellingPrice: Math.max(
+        0,
+        Math.round(price * (1 - discountPercent / 100)),
+      ),
+      discountPercent,
+      stock: quantity,
+      weight: weight ?? 0,
+      images: images ?? [],
+      isDefault: true,
+      isActive: true,
+    });
 
     if (badges?.length > 0) {
       await tx.insert(badgesToProducts).values(
@@ -692,17 +731,6 @@ export const createProduct = async (c: Context) => {
           badgeId,
           productId: created.id,
         }))
-      );
-    }
-
-    if (colorImageIds?.length > 0) {
-      await Promise.all(
-        colorImageIds.map((colorImageId: number) =>
-          tx
-            .update(colorImagesTable)
-            .set({ productId: created.id })
-            .where(eq(colorImagesTable.id, colorImageId))
-        )
       );
     }
 
@@ -734,7 +762,6 @@ export const updateProduct = async (c: Context) => {
 
   const {
     badges,
-    colorImageIds,
     prName,
     enName,
     price,
@@ -745,7 +772,6 @@ export const updateProduct = async (c: Context) => {
     discount,
     categoryId,
     brandId,
-    defaultColorImage,
   } = body;
 
   const { product, previous } = await db.transaction(async (tx) => {
@@ -790,12 +816,6 @@ export const updateProduct = async (c: Context) => {
     if (brandId !== undefined) updateData.brandId = brandId;
     if (images !== undefined) {
       updateData.images = images;
-      if (defaultColorImage === undefined && images[0]) {
-        updateData.defaultColorImage = images[0];
-      }
-    }
-    if (defaultColorImage !== undefined) {
-      updateData.defaultColorImage = defaultColorImage;
     }
 
     const [updated] = await tx
@@ -823,22 +843,49 @@ export const updateProduct = async (c: Context) => {
       }
     }
 
-    if (colorImageIds !== undefined) {
-      await tx
-        .update(colorImagesTable)
-        .set({ productId: null })
-        .where(eq(colorImagesTable.productId, +id));
+    const variantPatch: Partial<typeof productVariantsTable.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+    let touchDefaultVariant = false;
+    if (price !== undefined) {
+      variantPatch.price = price;
+      touchDefaultVariant = true;
+    }
+    if (discount !== undefined) {
+      variantPatch.discountPercent = discount;
+      touchDefaultVariant = true;
+    }
+    if (price !== undefined || discount !== undefined) {
+      const nextPrice = price ?? locked.price;
+      const nextDiscount = discount ?? locked.discount ?? 0;
+      variantPatch.sellingPrice = Math.max(
+        0,
+        Math.round(nextPrice * (1 - nextDiscount / 100)),
+      );
+    }
+    if (quantity !== undefined) {
+      variantPatch.stock = quantity;
+      touchDefaultVariant = true;
+    }
+    if (weight !== undefined) {
+      variantPatch.weight = weight;
+      touchDefaultVariant = true;
+    }
+    if (images !== undefined) {
+      variantPatch.images = images;
+      touchDefaultVariant = true;
+    }
 
-      if (colorImageIds.length > 0) {
-        await Promise.all(
-          colorImageIds.map((colorImageId: number) =>
-            tx
-              .update(colorImagesTable)
-              .set({ productId: +id })
-              .where(eq(colorImagesTable.id, colorImageId))
-          )
+    if (touchDefaultVariant) {
+      await tx
+        .update(productVariantsTable)
+        .set(variantPatch)
+        .where(
+          and(
+            eq(productVariantsTable.productId, +id),
+            eq(productVariantsTable.isDefault, true),
+          ),
         );
-      }
     }
 
     return { product: updated, previous };

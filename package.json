@@ -11,6 +11,7 @@
     "@hono/zod-validator": "^0.2.1",
     "@types/multer": "^1.4.11",
     "bunx": "^0.1.0",
+    "cheerio": "^1.2.0",
     "cloudinary": "^2.1.0",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.36.4",

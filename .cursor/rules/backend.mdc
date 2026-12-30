@@ -1,0 +1,16 @@
+---
+description: Backend conventions for ecommerce_backend
+alwaysApply: true
+---
+
+# Backend rules
+
+- This project is the Hono API written in TypeScript. Keep HTTP routes, controllers, validation, database access, and shared utilities in their existing `src/` areas.
+- Validate request input with the existing Zod schemas and `@hono/zod-validator` patterns. Keep response shapes and status codes consistent with neighboring routes.
+- Use Drizzle for PostgreSQL access and schema changes. For schema changes, add a new ordered migration under `drizzle/`; do not rewrite migrations that may already have run.
+- Keep business rules in the owning backend service/controller layer. Do not duplicate frontend behavior as a substitute for API validation or authorization.
+- Preserve authentication, authorization, rate limiting, and error handling middleware on affected routes. Never expose secrets or trust client-supplied prices, ownership, or privileged state.
+- Use the existing Redis and Meilisearch integrations where relevant; account for cache/index invalidation when changing persisted data.
+- Add or update focused tests under `src/tests/` for behavior changes. Use the existing Bun test conventions.
+- Do not edit `.env` or put credentials in source. Update `.env.example` when configuration variables change.
+- Use `bun` scripts defined in `package.json`; avoid unrelated dependency or lockfile changes.

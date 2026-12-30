@@ -21,6 +21,7 @@ import * as commentsSchema from "./schema/comments";
 import * as returnRequestsSchema from "./schema/returnRequests";
 import * as homepageSchema from "./schema/homepage";
 import * as siteSettingsSchema from "./schema/siteSettings";
+import * as importerSchema from "./schema/importer";
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL_DRIZZLE,
@@ -49,5 +50,6 @@ export const db = drizzle({
     ...returnRequestsSchema,
     ...homepageSchema,
     ...siteSettingsSchema,
+    ...importerSchema,
   },
 });

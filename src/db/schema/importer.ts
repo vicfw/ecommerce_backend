@@ -11,6 +11,9 @@ import {
   varchar,
 } from "drizzle-orm/pg-core";
 
+export type ImportRunMode = "full" | "price_stock" | "categories_only";
+export type ImportJobType = "sync_categories" | "sync_brands" | "sync_product_page" | "reconcile_stock";
+
 export const importSourcesTable = pgTable("import_sources", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   key: varchar("key", { length: 64 }).notNull().unique(),
@@ -31,6 +34,8 @@ export const importRunsTable = pgTable(
   {
     id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
     sourceKey: varchar("source_key", { length: 64 }).notNull().references(() => importSourcesTable.key, { onDelete: "cascade" }),
+    mode: varchar("mode", { length: 32 }).notNull().default("full"),
+    triggeredBy: varchar("triggered_by", { length: 32 }).notNull().default("manual"),
     status: varchar("status", { length: 32 }).notNull().default("queued"),
     startedAt: timestamp("started_at"),
     finishedAt: timestamp("finished_at"),
@@ -39,6 +44,14 @@ export const importRunsTable = pgTable(
     productsUpdated: integer("products_updated").notNull().default(0),
     productsSkipped: integer("products_skipped").notNull().default(0),
     productsFailed: integer("products_failed").notNull().default(0),
+    totalItems: integer("total_items").notNull().default(0),
+    processedItems: integer("processed_items").notNull().default(0),
+    createdItems: integer("created_items").notNull().default(0),
+    updatedItems: integer("updated_items").notNull().default(0),
+    skippedItems: integer("skipped_items").notNull().default(0),
+    failedItems: integer("failed_items").notNull().default(0),
+    deactivatedItems: integer("deactivated_items").notNull().default(0),
+    quarantinedItems: integer("quarantined_items").notNull().default(0),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
     error: text("error"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -57,7 +70,7 @@ export const importJobsTable = pgTable(
     id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
     sourceKey: varchar("source_key", { length: 64 }).notNull().references(() => importSourcesTable.key, { onDelete: "cascade" }),
     runId: integer("run_id").references(() => importRunsTable.id, { onDelete: "cascade" }),
-    type: varchar("type", { length: 64 }).notNull(),
+    jobType: varchar("type", { length: 64 }).notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
     status: varchar("status", { length: 32 }).notNull().default("queued"),
     attempts: integer("attempts").notNull().default(0),

@@ -164,7 +164,11 @@ export const computeSchemaFingerprint = (sample: unknown): string | null => {
     }
   };
 
-  walk(sample, "", 0);
+  if (Array.isArray(sample)) {
+    for (const item of sample) walk(item, "", 0);
+  } else {
+    walk(sample, "", 0);
+  }
   const sorted = [...paths].sort().join("|");
   const hasher = new Bun.CryptoHasher("sha256");
   hasher.update(sorted);

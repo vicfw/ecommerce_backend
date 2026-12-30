@@ -196,7 +196,7 @@ export const zooclickProvider: SourceProvider = {
     const { data, headers } = await fetchJson<unknown[]>(url, timeoutMs);
     const totalItems = Number(headers.get("x-wp-total") ?? data.length) || 0;
     const totalPages = Number(headers.get("x-wp-totalpages") ?? 1) || 1;
-    const schemaFingerprint = computeSchemaFingerprint(data[0]);
+    const schemaFingerprint = computeSchemaFingerprint(data);
     const items: NormalizedProduct[] = [];
     const quarantined: PageResult<NormalizedProduct>["quarantined"] = [];
     for (const raw of data) {
@@ -246,7 +246,7 @@ export const zooclickProvider: SourceProvider = {
     const { data, headers } = await fetchJson<unknown[]>(url, timeoutMs);
     const totalItems = Number(headers.get("x-wp-total") ?? data.length) || 0;
     const totalPages = Number(headers.get("x-wp-totalpages") ?? 1) || 1;
-    const schemaFingerprint = computeSchemaFingerprint(data[0]);
+    const schemaFingerprint = computeSchemaFingerprint(data);
     const items: NormalizedPriceStock[] = [];
     const quarantined: PageResult<NormalizedPriceStock>["quarantined"] = [];
     for (const raw of data) {

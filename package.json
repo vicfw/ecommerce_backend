@@ -5,6 +5,7 @@
     "db:seed": "bun run src/db/seed/seed.ts",
     "db:migrate": "bun run src/db/migrate.ts",
     "search:reindex": "bun run src/search/reindex.ts",
+    "importer:worker": "bun run src/importer/worker.ts",
     "test": "bun test"
   },
   "dependencies": {
@@ -13,6 +14,7 @@
     "bunx": "^0.1.0",
     "cheerio": "^1.2.0",
     "cloudinary": "^2.1.0",
+    "croner": "^11.2.1",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.36.4",
     "hono": "^4.2.2",

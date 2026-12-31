@@ -12,7 +12,8 @@ let warnedMissingConfig = false;
  * Call only AFTER Redis catalog invalidation.
  */
 export function revalidateStorefront(payload: RevalidatePayload): void {
-  const frontendUrl = process.env.FRONTEND_URL;
+  const frontendUrl =
+    process.env.INTERNAL_FRONTEND_URL ?? process.env.FRONTEND_URL;
   const secret = process.env.REVALIDATE_SECRET;
 
   if (!frontendUrl || !secret) {

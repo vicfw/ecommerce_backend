@@ -1,4 +1,5 @@
 import { v2 as cloudinary } from "cloudinary";
+import "./importer/providers";
 import { Hono } from "hono";
 import { pinoLogger } from "hono-pino";
 import { cors } from "hono/cors";
@@ -17,6 +18,7 @@ import {
   couponRoutes,
   deliveryCostRoutes,
   homepageRoutes,
+  importerRoutes,
   orderRoutes,
   paymentRoutes,
   productRoutes,
@@ -88,6 +90,7 @@ app.route("/return-request", returnRequestRoutes);
 app.route("/admin", adminRoutes);
 app.route("/homepage", homepageRoutes);
 app.route("/site-settings", siteSettingsRoutes);
+app.route("/admin/importer", importerRoutes);
 
 cloudinary.config({
   cloud_name: Bun.env.CLOUDINARY_CLOUD_NAME,

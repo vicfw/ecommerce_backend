@@ -15,3 +15,4 @@ export { default as returnRequestRoutes } from "./returnRequestRoutes";
 export { default as adminRoutes } from "./adminRoutes";
 export { default as homepageRoutes } from "./homepageRoutes";
 export { default as siteSettingsRoutes } from "./siteSettingsRoutes";
+export { default as importerRoutes } from "./importerRoutes";

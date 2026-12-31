@@ -12,6 +12,7 @@ import type {
   NormalizedProduct,
   SourceContext,
 } from "../types";
+import { alertMassDeactivationBlocked } from "../alerts";
 import { computeCustomerPricing } from "../utils";
 import { syncImagesBatch } from "./imageSync";
 import type { CategoryMapEntry } from "./taxonomySync";
@@ -334,6 +335,12 @@ export const applyPriceStockSnapshot = async (params: {
   if (activeCount >= 20 && deactivations.length / activeCount > MASS_DEACTIVATE_THRESHOLD) {
     logger.error({ sourceKey: ctx.sourceKey, activeCount, wouldDeactivate: deactivations.length },
       "importer_mass_deactivation_blocked");
+    alertMassDeactivationBlocked({
+      sourceKey: ctx.sourceKey,
+      runId,
+      wouldDeactivate: deactivations.length,
+      activeCount,
+    });
     await recordQuarantine({ runId, sourceKey: ctx.sourceKey, externalId: "mass-deactivation-guard",
       reason: "mass_deactivation_blocked",
       details: `Blocked deactivating ${deactivations.length}/${activeCount} active products`,

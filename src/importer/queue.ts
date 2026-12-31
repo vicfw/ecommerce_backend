@@ -7,6 +7,7 @@ import {
   type ImportJobType,
   type ImportRunMode,
 } from "../db/schema/importer";
+import { alertRunFinished } from "./alerts";
 
 export type ClaimedJob = {
   id: number;
@@ -127,5 +128,8 @@ export const refreshRunStatus = async (runId: number) => {
   }).where(and(eq(importRunsTable.id, runId), inArray(importRunsTable.status, ["queued", "running"]))).returning();
   if (run && status === "completed") {
     await db.update(importSourcesTable).set({ updatedAt: now }).where(eq(importSourcesTable.key, run.sourceKey));
+  }
+  if (run) {
+    alertRunFinished(run);
   }
 };

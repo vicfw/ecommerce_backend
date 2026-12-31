@@ -4,6 +4,7 @@ import { brandsTable } from "../db/schema/brands";
 import { categoriesTable } from "../db/schema/categories";
 import { importQuarantineTable, importRunsTable, importSourcesTable } from "../db/schema/importer";
 import { logger } from "../lib/logger";
+import { alertSchemaDrift } from "./alerts";
 import { enqueueFollowupJobs, type ClaimedJob } from "./queue";
 import { getProvider } from "./registry";
 import { applyPriceStockSnapshot, syncProductBatch } from "./sync/productSync";
@@ -27,6 +28,11 @@ const checkSchemaDrift = async (sourceKey: string, fingerprint: string | null) =
     .from(importSourcesTable).where(eq(importSourcesTable.key, sourceKey)).limit(1);
   if (source?.schemaFingerprint && source.schemaFingerprint !== fingerprint) {
     logger.warn({ sourceKey, old: source.schemaFingerprint, next: fingerprint }, "importer_schema_fingerprint_changed");
+    alertSchemaDrift({
+      sourceKey,
+      oldFingerprint: source.schemaFingerprint,
+      newFingerprint: fingerprint,
+    });
   }
   if (source?.schemaFingerprint !== fingerprint) {
     await db.update(importSourcesTable).set({ schemaFingerprint: fingerprint, updatedAt: new Date() })
